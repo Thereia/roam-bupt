@@ -96,18 +96,22 @@ public class NotifyMqSender {
         });
     }
 
-    /** 业务侧发布：事务内会等提交后再发；失败自动落库。 */
-    public void publish(NotifyMessage message) {
+    /**
+     * 业务侧发布：outbox 行已在业务事务内落库，这里等提交后再发；回滚则不发。
+     *
+     * <p>afterCommit 里才做网络 IO，事务内只注册同步器。</p>
+     */
+    public void publish(NotifyMessage message, Long outboxId) {
         if (TransactionSynchronizationManager.isSynchronizationActive()) {
             TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
                 @Override
                 public void afterCommit() {
-                    send(message, null);
+                    send(message, outboxId);
                 }
             });
             return;
         }
-        send(message, null);
+        send(message, outboxId);
     }
 
     /** 发送并跟踪确认；outboxId 非空表示这是重投，确认后要把 outbox 标成 SENT。 */

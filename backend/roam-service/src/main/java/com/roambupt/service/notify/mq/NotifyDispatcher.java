@@ -5,9 +5,10 @@ import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.stereotype.Component;
 
 /**
- * 通知分发：有 MQ 发布器就投递，没有就同步写库。
+ * 通知分发：有 MQ 发布器时事务内只写 outbox，提交后投递（通知由消费端写库）；
+ * 没有发布器时直接同步写通知。
  *
- * <p>这样本地不开 RabbitMQ 也能跑，生产打开配置就走异步。</p>
+ * <p>两种模式二选一，不在业务事务里写两次。</p>
  */
 @Component
 public class NotifyDispatcher {
@@ -24,10 +25,15 @@ public class NotifyDispatcher {
     public void dispatch(NotifyMessage message) {
         NotifyPublisher mq = publisher.getIfAvailable();
         if (mq != null) {
-            mq.publish(message);
+            Long outboxId = notificationService.enqueue(message.recipientId(), message.actorId(), message.type(),
+                    message.sourceType(), message.sourceId(), message.postId(), message.content());
+            // 自己通知自己或序列化/落库失败时没有 outbox 行，不必再往 MQ 发
+            if (outboxId != null) {
+                mq.publish(message, outboxId);
+            }
             return;
         }
-        notificationService.send(message.recipientId(), message.actorId(), message.type(),
+        notificationService.deliver(message.recipientId(), message.actorId(), message.type(),
                 message.sourceType(), message.sourceId(), message.postId(), message.content());
     }
 }

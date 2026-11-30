@@ -24,7 +24,7 @@ class RabbitNotifyConsumerTest {
     void 成功消费_ack() throws Exception {
         consumer.onMessage(message, channel, 11L);
 
-        verify(notificationService).send(2L, 3L, "LIKE", "POST", 7L, 7L, "赞了你的帖子");
+        verify(notificationService).deliver(2L, 3L, "LIKE", "POST", 7L, 7L, "赞了你的帖子");
         verify(channel).basicAck(11L, false);
     }
 
@@ -32,7 +32,7 @@ class RabbitNotifyConsumerTest {
     void 消费失败_拒绝进死信() throws Exception {
         doThrow(new RuntimeException("boom"))
                 .when(notificationService)
-                .send(any(Long.class), any(Long.class), anyString(), anyString(),
+                .deliver(any(Long.class), any(Long.class), anyString(), anyString(),
                         any(Long.class), any(), anyString());
 
         consumer.onMessage(message, channel, 12L);
