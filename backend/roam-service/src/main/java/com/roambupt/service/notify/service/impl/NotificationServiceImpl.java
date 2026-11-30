@@ -5,6 +5,8 @@ import com.roambupt.api.model.vo.NotificationVO;
 import com.roambupt.api.model.vo.PageResult;
 import com.roambupt.api.model.vo.UserBriefVO;
 import com.roambupt.api.model.vo.UserVO;
+import com.roambupt.service.notify.mq.NotifyMessage;
+import com.roambupt.service.notify.mq.NotifyOutboxService;
 import com.roambupt.service.notify.repository.entity.NotificationDO;
 import com.roambupt.service.notify.repository.mapper.NotificationMapper;
 import com.roambupt.service.notify.service.NotificationService;
@@ -33,18 +35,32 @@ public class NotificationServiceImpl implements NotificationService {
     private final NotificationMapper notificationMapper;
     private final UserQueryService userQueryService;
     private final PostQueryService postQueryService;
+    private final NotifyOutboxService outboxService;
 
     public NotificationServiceImpl(NotificationMapper notificationMapper,
                                    UserQueryService userQueryService,
-                                   PostQueryService postQueryService) {
+                                   PostQueryService postQueryService,
+                                   NotifyOutboxService outboxService) {
         this.notificationMapper = notificationMapper;
         this.userQueryService = userQueryService;
         this.postQueryService = postQueryService;
+        this.outboxService = outboxService;
     }
 
     @Override
-    public void send(long recipientId, long actorId, String type,
-                     String sourceType, long sourceId, Long postId, String content) {
+    public Long enqueue(long recipientId, long actorId, String type,
+                        String sourceType, long sourceId, Long postId, String content) {
+        if (recipientId == actorId) {
+            return null;
+        }
+        // 只写 outbox：和业务事务一起提交/回滚，提交后由 NotifyMqSender 发 MQ，消费端再写 notification
+        return outboxService.savePending(new NotifyMessage(recipientId, actorId, type,
+                sourceType, sourceId, postId, content));
+    }
+
+    @Override
+    public void deliver(long recipientId, long actorId, String type,
+                        String sourceType, long sourceId, Long postId, String content) {
         if (recipientId == actorId) {
             return;
         }
@@ -61,7 +77,7 @@ public class NotificationServiceImpl implements NotificationService {
         try {
             notificationMapper.insert(notification);
         } catch (DuplicateKeyException e) {
-            // 同一个事件重复投递，唯一键兜底
+            // 同一个事件重复投递，唯一键兜底；重复消费按成功处理
             log.info("notification.duplicate recipient={} type={} source={}", recipientId, type, sourceId);
         }
     }

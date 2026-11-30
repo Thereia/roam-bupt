@@ -14,8 +14,8 @@ import org.springframework.stereotype.Component;
 /**
  * 站内通知监听器。
  *
- * <p>同步监听，交给 {@link NotifyDispatcher}：开 MQ 时投递（发布器会等事务提交），
- * 关闭时同步写库，跟主事务一起提交/回滚。</p>
+ * <p>同步监听，交给 {@link NotifyDispatcher}：开 MQ 时事务内只把消息写进 outbox（提交后投递，消费端写通知），
+ * 关闭时同步写通知，跟主事务一起提交/回滚。</p>
  */
 @Component
 public class NotificationListener {

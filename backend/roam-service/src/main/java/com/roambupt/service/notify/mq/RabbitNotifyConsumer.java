@@ -33,7 +33,7 @@ public class RabbitNotifyConsumer {
                           Channel channel,
                           @Header(AmqpHeaders.DELIVERY_TAG) long deliveryTag) throws Exception {
         try {
-            notificationService.send(message.recipientId(), message.actorId(), message.type(),
+            notificationService.deliver(message.recipientId(), message.actorId(), message.type(),
                     message.sourceType(), message.sourceId(), message.postId(), message.content());
             channel.basicAck(deliveryTag, false);
         } catch (Exception e) {

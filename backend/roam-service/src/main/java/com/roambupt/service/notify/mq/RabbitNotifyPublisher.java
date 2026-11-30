@@ -15,7 +15,7 @@ public class RabbitNotifyPublisher implements NotifyPublisher {
     }
 
     @Override
-    public void publish(NotifyMessage message) {
-        sender.publish(message);
+    public void publish(NotifyMessage message, Long outboxId) {
+        sender.publish(message, outboxId);
     }
 }

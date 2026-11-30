@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+                   xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+                   xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
+                   http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-4.24.xsd">
+
+    <!-- 012 时 outbox 只存发送失败的消息；013 起改为业务事务内先落 PENDING，提交后再发送 -->
+    <changeSet id="013-notify-outbox-tx" author="roam">
+        <comment>notify_outbox 语义改为事务性 outbox：待发送 + 失败重投</comment>
+        <setTableRemarks tableName="notify_outbox"
+                         remarks="通知事务性 outbox：业务事务内落 PENDING，提交后发送，失败按 next_retry_time 重投"/>
+    </changeSet>
+</databaseChangeLog>

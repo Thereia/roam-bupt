@@ -21,27 +21,47 @@ class NotifyDispatcherTest {
             2L, 3L, "COMMENT", "COMMENT", 9L, 7L, "评论了你的帖子");
 
     @Test
-    void 开了MQ_投递而不是直接写库() {
+    void 开了MQ_事务内只入队outbox_不写通知() {
         NotifyPublisher publisher = mock(NotifyPublisher.class);
         @SuppressWarnings("unchecked")
         ObjectProvider<NotifyPublisher> provider = mock(ObjectProvider.class);
         when(provider.getIfAvailable()).thenReturn(publisher);
+        when(notificationService.enqueue(2L, 3L, "COMMENT", "COMMENT", 9L, 7L, "评论了你的帖子"))
+                .thenReturn(77L);
 
         new NotifyDispatcher(notificationService, provider).dispatch(message);
 
-        verify(publisher).publish(message);
-        verify(notificationService, never()).send(any(Long.class), any(Long.class), any(),
-                any(), any(Long.class), any(), any());
+        verify(notificationService).enqueue(2L, 3L, "COMMENT", "COMMENT", 9L, 7L, "评论了你的帖子");
+        verify(publisher).publish(message, 77L);
+        verify(notificationService, never()).deliver(any(Long.class), any(Long.class), any(), any(),
+                any(Long.class), any(), any());
     }
 
     @Test
-    void 没开MQ_同步写库() {
+    void 开了MQ_没有outbox行_不再发消息() {
+        NotifyPublisher publisher = mock(NotifyPublisher.class);
+        @SuppressWarnings("unchecked")
+        ObjectProvider<NotifyPublisher> provider = mock(ObjectProvider.class);
+        when(provider.getIfAvailable()).thenReturn(publisher);
+        when(notificationService.enqueue(any(Long.class), any(Long.class), any(), any(),
+                any(Long.class), any(), any())).thenReturn(null);
+
+        new NotifyDispatcher(notificationService, provider).dispatch(message);
+
+        verify(notificationService).enqueue(2L, 3L, "COMMENT", "COMMENT", 9L, 7L, "评论了你的帖子");
+        verify(publisher, never()).publish(any(), any());
+    }
+
+    @Test
+    void 没开MQ_直接写通知_不写outbox() {
         @SuppressWarnings("unchecked")
         ObjectProvider<NotifyPublisher> provider = mock(ObjectProvider.class);
         when(provider.getIfAvailable()).thenReturn(null);
 
         new NotifyDispatcher(notificationService, provider).dispatch(message);
 
-        verify(notificationService).send(2L, 3L, "COMMENT", "COMMENT", 9L, 7L, "评论了你的帖子");
+        verify(notificationService).deliver(2L, 3L, "COMMENT", "COMMENT", 9L, 7L, "评论了你的帖子");
+        verify(notificationService, never()).enqueue(any(Long.class), any(Long.class), any(), any(),
+                any(Long.class), any(), any());
     }
 }
