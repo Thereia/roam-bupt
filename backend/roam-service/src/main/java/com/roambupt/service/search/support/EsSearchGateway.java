@@ -113,4 +113,22 @@ public class EsSearchGateway {
     /** 召回结果。 */
     public record SearchHits(List<Long> ids, long total) {
     }
+
+    /**
+     * 在线文档数，供对账使用；{@code null} 表示 ES 未启用，调用方应跳过对账。
+     *
+     * <p>用 {@code _count} 而不是 {@code _search}：只要一个数，不要 score 与 _source。</p>
+     */
+    public Long countOnline() throws Exception {
+        RestClient restClient = restClientProvider.getIfAvailable();
+        if (restClient == null || !properties.enabled()) {
+            return null;
+        }
+        Request request = new Request("POST", "/" + properties.index() + "/_count");
+        request.setJsonEntity(objectMapper.writeValueAsString(
+                Map.of("query", Map.of("term", Map.of("status", "ONLINE")))));
+        Response response = restClient.performRequest(request);
+        Map<?, ?> parsed = objectMapper.readValue(EntityUtils.toString(response.getEntity()), Map.class);
+        return ((Number) parsed.get("count")).longValue();
+    }
 }

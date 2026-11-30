@@ -83,8 +83,8 @@ ES 不可用不能拖住请求：连接 1s、读取 2s，超时即降级。
 
 ## 5. 数据同步
 
-- 帖子创建后同步索引（`PostCreatedEvent`，`@TransactionalEventListener(AFTER_COMMIT)`，失败只打 WARN，不重试）。
-- 启动时如果 `enabled=true`，异步做一次全量重建（幂等，按 postId upsert）。
+- 帖子创建 / 编辑 / 状态变化都在 `AFTER_COMMIT` 之后交给 `searchIndexExecutor` 异步执行，请求线程不再等 ES 与 embedding；细节见下节「异步同步与对账」。
+- 启动时如果 `enabled=true`，在 `ApplicationReadyEvent` 里做一次全量重建（幂等，按 postId upsert；启动期没有用户请求，不必再往线程池里排）。
 - **不做**双写事务：ES 挂了不影响发帖。
 
 ## 6. 测试接缝
@@ -93,6 +93,10 @@ ES 不可用不能拖住请求：连接 1s、读取 2s，超时即降级。
 |---|---|
 | MySQL 兜底 | `搜索_关闭ES_按标题命中`、`搜索_关键词为空_4001`、`搜索_带地点过滤_只返回该地点帖子` |
 | ES 路径 | 手工 e2e：写入索引后能搜到、停掉 ES 仍返回结果（降级） |
+| 索引线程池 | `SearchIndexExecutorTest`：2/4/100 参数、`search-index-` 前缀、队列满时不抛异常且任务不执行 |
+| 对账 | `SearchIndexReconcilerTest`：一致不重建、不一致重建、ES/库异常与 ES 未启用只告警 |
+| 监听器切池 | `SearchIndexListenerTest`：三个事件方法都有 `@Async("searchIndexExecutor")` |
+| 真发事件验装配 | `SearchIndexListenerAsyncDispatchTest`：发 `PostCreatedEvent` 后 `index` 落在 `search-index-` 线程上（bean 名写错时单测发现不了） |
 
 CI 里只跑兜底路径（`roam.search.enabled=false`），ES 路径靠本地联调验证——不把 ES 变成单测的硬依赖。
 
@@ -103,9 +107,9 @@ CI 里只跑兜底路径（`roam.search.enabled=false`），ES 路径靠本地�
 ## 协调（谁给我数据 / 我给谁数据）
 
 - **监听**：`PostCreatedEvent` 建索引、`PostStatusChangedEvent` 更新或删除（都走 AFTER_COMMIT）。
-- **拿**：post 域读标题正文，post_topic 读地点 id；不写任何业务表。
+- **拿**：post 域读标题正文，post_topic 读地点 id；对账时只向 post 域要一个在线帖数（`PostQueryService.countOnline()`），不写任何业务表。
 - **给**：只给帖子 id 与总数，展示字段一律回读 MySQL（避免两份数据不一致）。
-- **时序**：索引失败只打 WARN，不影响发帖；启动时全量重建兜底。
+- **时序**：索引失败只打 WARN，不影响发帖；启动时全量重建兜底；异步丢弃的任务等对账补偿。
 
 ## 索引同步与高亮（2026-11-23）
 
@@ -133,3 +137,54 @@ CI 里只跑兜底路径（`roam.search.enabled=false`），ES 路径靠本地�
   将来 license 可用或语料再上一个量级，可切到引擎层 RRF（一个请求内两路 retriever）。
 
 配置项（`roam.search.vector`）：`enabled`、`endpoint`、`api-key`、`model`、`dims`、`timeout-ms`、`top-k`。
+
+## 异步同步与对账（2026-11-30）
+
+### 线程池
+
+`@Async("searchIndexExecutor")` 与 `@TransactionalEventListener(AFTER_COMMIT)` 叠在同一个方法上：前者换线程，后者保证异步线程读到的是已提交数据。`@EnableAsync` 只在 web 层 `SearchAsyncConfig` 开一次；参数与拒绝策略在 service 层 `SearchIndexExecutorFactory`。
+
+| 参数 | 值 | 为什么这么定 |
+|---|---|---|
+| core / max | 2 / 4 | 单次 `index` 含一次 embedding（百毫秒级），2 个线程够日常；突发靠后 2 个线程 |
+| 队列 | 有界，容量 100 | 约吃掉 10 分钟的写入；再大只是把延迟藏起来，不解决问题 |
+| 线程名前缀 | `search-index-` | 线程 dump / 日志里一眼认出是索引线程 |
+| 拒绝策略 | 自定义 `droppingHandler()`：warn 一条池状态后丢弃 | 见下 |
+
+拒绝策略**不用 `CallerRunsPolicy`**：AFTER_COMMIT 阶段的调用方仍是请求线程，回退执行等于把 embedding 外网调用又塞回用户请求——正是这次要消掉的东西。索引是尽力而为，丢掉的文档由下面的对账补上，所以「丢弃 + 告警」比「阻塞请求」正确。
+
+### 对账
+
+`SearchIndexReconciler.reconcile()`，`@Scheduled(fixedDelayString = "${roam.search.reconcile.interval-ms:600000}")`，每轮：
+
+1. `enabled=false`（默认）直接返回；
+2. `EsSearchGateway.countOnline()` 走 `POST /{index}/_count` + `term status=ONLINE` 拿 ES 侧数量；返回 `null` 表示 ES 未启用 → warn 后跳过；
+3. `PostQueryService.countOnline()` 拿 MySQL 在线帖数（跨域走 QueryService，不碰 post 的 mapper）；
+4. 两个数不一致 → warn 带上 `db=` / `es=` 两个数字，然后 `searchIndexService.rebuildAll()` 全量重建补偿；一致就什么都不做。
+
+判据**只看总数**，不做文档级 diff：异步丢任务、进程在 commit 与索引之间挂掉，最终都表现为条数对不上；全量拉文档逐条比对是另一个量级的成本，不划算。
+
+### 失败语义
+
+| 场景 | 行为 |
+|---|---|
+| 索引线程池队列满 | warn 一条（含 activeCount/queueSize/poolSize），任务丢弃，发帖/编辑照常返回 |
+| ES 或 embedding 抛异常 | 监听器内 catch + warn；事务已提交，不回滚 |
+| 对账时 ES 未启用 | warn 后跳过本轮 |
+| 对账时任一侧查数异常 | warn 后结束本轮，下个周期再来，不抛 |
+| `rebuildAll()` 自身失败 | warn，等下个周期重试 |
+
+配置（`roam.search.reconcile`）：`enabled`（默认 `false`）、`interval-ms`（默认 `600000`，10 分钟）。注解占位符与 properties 指向同一个键 `roam.search.reconcile.interval-ms`，默认值两处必须一致（`SearchIndexReconcilerTest` 有一条盯着）。
+
+接口：
+
+```java
+public record SearchReconcileProperties(boolean enabled, long intervalMs) {}   // intervalMs<=0 归一成 600000
+
+Long EsSearchGateway.countOnline() throws Exception;   // null = ES 未启用，调用方跳过
+long PostQueryService.countOnline();                   // 全站 status=ONLINE 的帖子数
+
+void SearchIndexReconciler.reconcile();
+ThreadPoolTaskExecutor SearchIndexExecutorFactory.create();
+RejectedExecutionHandler SearchIndexExecutorFactory.droppingHandler();
+```

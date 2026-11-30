@@ -18,6 +18,9 @@ public interface PostQueryService {
     /** 用户在线帖子数。 */
     long countOnlineByUser(long uid);
 
+    /** 全站在线帖子数，供搜索索引对账比较。 */
+    long countOnline();
+
     /** 帖子标题；不存在返回 null。 */
     String findTitle(long postId);
 

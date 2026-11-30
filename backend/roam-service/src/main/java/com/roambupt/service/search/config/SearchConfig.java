@@ -9,7 +9,7 @@ import org.springframework.context.annotation.Configuration;
 
 /** ES 低频客户端：只有开启搜索时才创建。 */
 @Configuration
-@EnableConfigurationProperties(SearchProperties.class)
+@EnableConfigurationProperties({SearchProperties.class, SearchReconcileProperties.class})
 public class SearchConfig {
 
     @Bean(destroyMethod = "close")

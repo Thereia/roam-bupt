@@ -55,6 +55,11 @@ public class PostQueryServiceImpl implements PostQueryService {
     }
 
     @Override
+    public long countOnline() {
+        return postMapper.countOnline();
+    }
+
+    @Override
     public String findTitle(long postId) {
         PostDO post = postMapper.selectById(postId);
         return post == null ? null : post.getTitle();

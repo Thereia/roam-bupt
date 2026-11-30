@@ -8,6 +8,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.boot.context.event.ApplicationReadyEvent;
 import org.springframework.context.event.EventListener;
+import org.springframework.scheduling.annotation.Async;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.event.TransactionPhase;
 import org.springframework.transaction.event.TransactionalEventListener;
@@ -16,6 +17,10 @@ import org.springframework.transaction.event.TransactionalEventListener;
  * 搜索索引同步。
  *
  * <p>帖子创建后索引（提交后执行，ES 失败不影响发帖）；应用启动后做一次全量重建。</p>
+ *
+ * <p>三个事件方法都切到 {@code searchIndexExecutor}：索引含一次 embedding 外网调用，
+ * 留在请求线程上会把发帖/编辑拖到秒级。AFTER_COMMIT 只保证「读得到已提交数据」，
+ * 不保证「跑在哪个线程」，两者叠加才是异步且不脏读。</p>
  */
 @Component
 public class SearchIndexListener {
@@ -28,6 +33,7 @@ public class SearchIndexListener {
         this.searchIndexService = searchIndexService;
     }
 
+    @Async("searchIndexExecutor")
     @TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT, fallbackExecution = true)
     public void onPostCreated(PostCreatedEvent event) {
         try {
@@ -37,6 +43,7 @@ public class SearchIndexListener {
         }
     }
 
+    @Async("searchIndexExecutor")
     @TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT, fallbackExecution = true)
     public void onPostUpdated(PostUpdatedEvent event) {
         try {
@@ -46,6 +53,7 @@ public class SearchIndexListener {
         }
     }
 
+    @Async("searchIndexExecutor")
     @TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT, fallbackExecution = true)
     public void onPostStatusChanged(PostStatusChangedEvent event) {
         try {

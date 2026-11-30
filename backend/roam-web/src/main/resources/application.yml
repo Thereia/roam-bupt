@@ -67,6 +67,10 @@ roam:
       dead-queue: roam.notify.dead.queue
       dead-routing-key: roam.notify.dead
   search:
+    reconcile:
+      # 定时对账：比 MySQL 在线帖数与 ES 在线文档数，不一致就全量重建。默认关，别让没装 ES 的环境空转
+      enabled: ${ROAM_SEARCH_RECONCILE_ENABLED:false}
+      interval-ms: ${ROAM_SEARCH_RECONCILE_INTERVAL_MS:600000}
     vector:
       # 语义召回：开启后索引写 embedding，检索走 BM25 + kNN + RRF
       enabled: ${ROAM_SEARCH_VECTOR_ENABLED:false}
