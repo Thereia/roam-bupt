@@ -118,6 +118,8 @@ CI 里只跑兜底路径（`roam.search.enabled=false`），ES 路径靠本地�
 
 与 taco 同一条线：ES 里同时放 BM25 文本和向量，检索时双路召回后融合。
 
+- **分词**：镜像内置 `analysis-ik`，`title`/`content` 建索引用 `ik_max_word`、检索用 `ik_smart`；
+  插件缺失时建索引会自动退回 ES 默认分词（只告警，不让搜索整体不可用）；
 - **向量化**：智谱 `embedding-3`，1024 维；只在 `roam.search.vector.enabled=true` 且配置了 `ROAM_EMBEDDING_API_KEY` 时启用；
 - **索引**：`embedding` 字段为 `dense_vector`（dims=1024、cosine）；建帖/编辑时把「标题 + 正文」向量化一并写入；向量化失败只记 warn，BM25 照常可用；
 - **检索**（分页口径照 taco）：

@@ -81,3 +81,10 @@ public class ClientIpResolver {
 |---|---|
 | `ClientIpResolver`（单测） | 默认忽略 XFF；开启后取最左；来源不可信时忽略；来源可信时采信 |
 | HTTP | `写操作超过阈值_返回429`、`读操作不受影响` |
+
+## 写限流（2026-11-30）
+
+- 计数默认走 Redis：`roam:limit:write:{uid|ip}`，INCR 与 EXPIRE 放在同一段 Lua 里，避免自增成功、过期失败导致窗口永不过期；
+- 多实例共享同一份额度；Redis 异常时打 warn 并退回进程内的 Caffeine 计数，限流组件不成为单点故障；
+- `roam.security.rate-limit-store=memory` 可强制单机实现（测试用这个，不依赖外部 Redis）；
+- 已知边界：登录态本身依赖 Redis 会话白名单，Redis 整体不可用时写操作会在鉴权阶段返回 503，走不到限流降级——这是有意的安全取舍（宁可不放行）。
