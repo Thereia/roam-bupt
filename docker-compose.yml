@@ -38,8 +38,12 @@ services:
       retries: 20
 
   elasticsearch:
-    # kNN 检索需要 8.x（7.17 没有 knn 查询）
-    image: docker.elastic.co/elasticsearch/elasticsearch:8.15.0
+    # kNN 检索需要 8.x；镜像上装 IK 中文分词（部署目录里有 Dockerfile）
+    build:
+      context: ./deploy/elasticsearch
+      args:
+        ES_VERSION: "8.15.0"
+    image: roam-bupt-elasticsearch:8.15-ik
     environment:
       discovery.type: single-node
       xpack.security.enabled: "false"

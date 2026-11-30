@@ -8,7 +8,7 @@ import org.springframework.stereotype.Component;
 import java.time.Duration;
 import java.util.concurrent.atomic.AtomicInteger;
 
-/** 单机写操作限流：1 分钟滑动窗口，按 uid 或 IP 计数。多实例时换 Redis 实现。 */
+/** 单机写操作限流：1 分钟窗口，按 uid 或 IP 计数。Redis 不可用时由 {@link RedisWriteRateLimiter} 兜底。 */
 @Component
 public class InMemoryWriteRateLimiter implements WriteRateLimiter {
 

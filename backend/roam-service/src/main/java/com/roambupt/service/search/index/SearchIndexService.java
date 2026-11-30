@@ -76,12 +76,23 @@ public class SearchIndexService {
         } catch (Exception e) {
             log.info("search.index.not_found index={}", properties.index());
         }
+        // 优先按中文分词建索引（IK），插件没装时退回 ES 默认分词，别让搜索整体不可用
+        if (createIndex(client, true)) {
+            return;
+        }
+        createIndex(client, false);
+    }
+
+    private boolean createIndex(RestClient client, boolean withIk) {
+        Map<String, Object> textField = withIk
+                ? Map.of("type", "text", "analyzer", "ik_max_word", "search_analyzer", "ik_smart")
+                : Map.of("type", "text");
         try {
             Map<String, Object> mappings = Map.of(
                     "properties", Map.of(
                             "postId", Map.of("type", "long"),
-                            "title", Map.of("type", "text"),
-                            "content", Map.of("type", "text"),
+                            "title", textField,
+                            "content", textField,
                             "authorId", Map.of("type", "long"),
                             "topicIds", Map.of("type", "long"),
                             "status", Map.of("type", "keyword"),
@@ -92,9 +103,16 @@ public class SearchIndexService {
             Request create = new Request("PUT", "/" + properties.index());
             create.setJsonEntity(objectMapper.writeValueAsString(Map.of("mappings", mappings)));
             client.performRequest(create);
-            log.info("search.index.created index={}", properties.index());
+            log.info("search.index.created index={} analyzer={}", properties.index(), withIk ? "ik" : "default");
+            return true;
         } catch (Exception e) {
-            log.warn("search.index.create.failed index={} reason={}", properties.index(), e.getMessage());
+            if (withIk) {
+                log.warn("search.index.ik.unavailable index={} reason={}（未安装 analysis-ik，退回默认分词）",
+                        properties.index(), e.getMessage());
+            } else {
+                log.warn("search.index.create.failed index={} reason={}", properties.index(), e.getMessage());
+            }
+            return false;
         }
     }
 
