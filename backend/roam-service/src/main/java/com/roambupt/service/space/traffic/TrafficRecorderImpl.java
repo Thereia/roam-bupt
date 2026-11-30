@@ -17,6 +17,7 @@ import java.util.Map;
 public class TrafficRecorderImpl implements TrafficRecorder {
 
     private static final DateTimeFormatter MINUTE = DateTimeFormatter.ofPattern("yyyyMMddHHmm");
+    private static final String BUCKET_PREFIX = "roam:traffic:";
 
     private final CounterStore counterStore;
     private final double k;
@@ -35,12 +36,11 @@ public class TrafficRecorderImpl implements TrafficRecorder {
         if (edgeIds == null || edgeIds.isEmpty()) {
             return;
         }
-        String minute = LocalDateTime.now().format(MINUTE);
+        String bucket = bucket(LocalDateTime.now());
         Duration ttl = Duration.ofMinutes(windowMinutes + 1L);
         try {
-            for (Long edgeId : edgeIds) {
-                counterStore.increment(key(edgeId, minute), ttl);
-            }
+            // 一次 pipeline 写完这一分钟的所有边，并只给整桶设一次 TTL
+            counterStore.incrementAll(bucket, fields(edgeIds), ttl);
         } catch (Exception ignored) {
             // 拥挤度是锦上添花，Redis 挂了不影响寻路
         }
@@ -52,23 +52,26 @@ public class TrafficRecorderImpl implements TrafficRecorder {
         if (edgeIds == null || edgeIds.isEmpty()) {
             return factors;
         }
-        String minute = LocalDateTime.now().format(MINUTE);
-        List<String> keys = edgeIds.stream().map(edgeId -> key(edgeId, minute)).toList();
+        String bucket = bucket(LocalDateTime.now());
         Map<String, Long> counts;
         try {
-            counts = counterStore.multiGet(keys);
+            counts = counterStore.multiGet(bucket, fields(edgeIds));
         } catch (Exception ignored) {
             return factors;
         }
         long max = counts.values().stream().mapToLong(Long::longValue).max().orElse(0L);
         for (Long edgeId : edgeIds) {
-            long count = counts.getOrDefault(key(edgeId, minute), 0L);
+            long count = counts.getOrDefault(String.valueOf(edgeId), 0L);
             factors.put(edgeId, CongestionModel.factor(count, max, k));
         }
         return factors;
     }
 
-    private String key(long edgeId, String minute) {
-        return "roam:traffic:" + edgeId + ":" + minute;
+    private String bucket(LocalDateTime time) {
+        return BUCKET_PREFIX + time.format(MINUTE);
+    }
+
+    private List<String> fields(Collection<Long> edgeIds) {
+        return edgeIds.stream().map(String::valueOf).toList();
     }
 }

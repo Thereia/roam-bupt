@@ -58,13 +58,14 @@ public interface RoutePlanner {
 - `route_edge`：`edge_id, from_node_id, to_node_id, distance_meters, time_seconds, edge_type, bike_allowed, congestion_factor, enabled`
 - 静态数据由 CSV 灌入（`docs/数据导出说明.md`），**不建 route 表**，路线每次现算。
 - 导入后实测：372 节点 / 446 边，145 个 DESTINATION 全部能对上 `topic`；有 **1 个孤立 INTERSECTION**（无任何边），寻路时自然用不到，暂不处理。
-- Redis key：`roam:traffic:{edgeId}:{yyyyMMddHHmm}`，TTL 5 分钟；缓存 key `roam:route:{mode}:{from}-{to}:{stopsHash}`，TTL 60 秒。
+- Redis：每分钟一个 Hash 桶 `roam:traffic:{yyyyMMddHHmm}`，边 id 作 field，整桶 TTL = 窗口 + 1 分钟；
+  写入用一次 pipeline 发 `HINCRBY × 边数 + EXPIRE × 1`，读取用一次 `HMGET`；缓存 key `roam:route:{mode}:{from}-{to}:{stopsHash}`，TTL 60 秒。
 
 **拥挤度怎么算**（不落库，读时现算）：
 
 ```
 u = 窗口内该边被请求次数 / 窗口内最忙边的请求次数     // 0..1，归一化
-factor = 1 + K * u / (1 - u)                      // 漏桶放大，K 默认 1.0
+factor = 1 + K * u / (1 - u)                      // 排队论 M/M/1 形态，K 默认 1.0
 边权 = time_seconds * factor                       // MIXED / TIME 模式
 ```
 
@@ -127,7 +128,7 @@ factor = 1 + K * u / (1 - u)                      // 漏桶放大，K 默认 1.0
 ## 7. 实测记录（2026-11-21）
 
 - 教三楼（topic 79）→ 学一食堂（topic 113）：`MIXED` 出 12 段，总距离与耗时均为正数。
-- 连续请求 6 次后：`maxCongestion = 7.0`，走同一段的系数明显上升；Redis 里按分钟生成 81 个 `roam:traffic:*` key。
+- 连续请求 6 次后：`maxCongestion = 7.0`，走同一段的系数明显上升；Redis 里当前分钟只有 1 个桶键 `roam:traffic:{yyyyMMddHHmm}`，内含 81 个 field。
 - 多方案：`/nav/routes` 返回 1–3 条，按权重排序；禁边重算在真实图上能出不同路径。
 - 底图：`/nav/map` 返回 372 节点 / 446 边，前端 SVG 一次画完，方案切换只换高亮折线。
 - 帖子路线：post 35（校训石→图书馆→学生食堂）实测 551 米 / 约 7 分钟。
