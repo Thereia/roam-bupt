@@ -64,7 +64,8 @@ public class RouteGraphProvider {
         for (RouteEdgeDO edge : edges) {
             routeEdges.add(new RouteEdge(edge.getEdgeId(), edge.getFromNodeId(), edge.getToNodeId(),
                     edge.getDistanceMeters(), edge.getTimeSeconds(), edge.getEdgeType(),
-                    edge.getCongestionFactor() == null ? 1.0 : edge.getCongestionFactor().doubleValue()));
+                    edge.getCongestionFactor() == null ? 1.0 : edge.getCongestionFactor().doubleValue(),
+                    edge.getBikeAllowed() != null && edge.getBikeAllowed() == 1));
         }
         log.info("space.graph.loaded nodes={} edges={}", names.size(), routeEdges.size());
         return RouteGraph.of(names, routeEdges);

@@ -184,25 +184,31 @@
 
 | 方法 | 路径 | 鉴权 | 说明 |
 |---|---|---|---|
-| GET | `/nav/route` | — | `fromNodeId`、`toNodeId`、`mode=walk\|bike\|mixed`（默认 walk） |
-| GET | `/nav/routes` | — | `points=1,2,3`（有序）、`mode` → 多段路线 |
-| GET | `/nav/nodes` | — | 节点列表，只回 `enabled=1` |
-| GET | `/nav/edges` | — | 边列表（调试，含 `congestionFactor`） |
-| GET | `/posts/{id}/route` | — | 帖子地点顺序 → 等价于 `/nav/routes?points=` |
+| POST | `/nav/route` | — | 体 `{stops:[{topicId}], mode, travelMode}` → 单条方案 |
+| POST | `/nav/routes?limit=3` | — | 同体 → 最多 3 条方案 |
+| GET | `/nav/map` | — | 节点与边（只含 `enabled=1`），画底图用 |
+| GET | `/posts/{id}/route?mode=MIXED` | — | 帖子地点顺序 → 等价于 `/nav/routes` |
+
+- `mode`：代价口径 `DISTANCE \| TIME \| MIXED`，缺省 `MIXED`（时间 × 拥挤度）。
+- `travelMode`：交通方式 `WALK \| BIKE \| MIXED`，**缺省 `MIXED`**：
+  - `WALK` 只走步行、忽略 `bike_allowed`；
+  - `BIKE` 要求全程可骑行，遇到不可骑行的边整条路线不可达；
+  - `MIXED` 允许途中从骑行切到步行，由算法按代价选（换乘计 60 秒惩罚）。
+- 非法 `mode` / `travelMode` → `4001`；两点不连通（含骑行视角不可达）→ `404`。
 
 ```json
-{ "totalDistance": 480, "totalTime": 360, "mode": "walk",
-  "segments": [
-    { "from": { "nodeId": 11099, "x": 0.17, "y": 0.31 },
-      "to": { "nodeId": 11063, "x": 0.18, "y": 0.24 },
-      "distance": 34, "time": 27, "congestion": 1.0, "level": "SMOOTH" }
-  ],
-  "alternatives": [ { "label": "绕操场", "totalDistance": 520, "totalTime": 420,
-                      "congestionSummary": { "smooth": 4, "slow": 1, "jam": 0 },
-                      "segments": [] } ] }
+// POST /nav/route
+{ "stops": [{ "topicId": 79 }, { "topicId": 113 }], "mode": "MIXED", "travelMode": "MIXED" }
+
+// 响应 data
+{ "segments": [
+    { "fromName": "教三楼", "toName": "路口", "distanceMeters": 34, "timeSeconds": 27,
+      "congestion": 1.0, "edgeType": "ROAD", "travelMode": "WALK" } ],
+  "totalDistanceMeters": 479, "totalTimeSeconds": 222, "nodeIds": [11192, 11234],
+  "maxCongestion": 1.0 }
 ```
 
-节点不存在 → `404`；数据缺失不等于系统故障，不返回 `500`。
+节点不存在/数据缺失不等于系统故障，不返回 `500`。
 
 ## 9. 后台（P1）
 

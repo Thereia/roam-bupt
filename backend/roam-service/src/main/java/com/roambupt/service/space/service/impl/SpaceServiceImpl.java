@@ -13,7 +13,9 @@ import com.roambupt.service.space.graph.RouteGraphProvider;
 import com.roambupt.service.space.plan.RouteGraph;
 import com.roambupt.service.space.plan.RoutePlan;
 import com.roambupt.service.space.plan.RoutePlanner;
+import com.roambupt.service.space.plan.RouteStep;
 import com.roambupt.service.space.plan.RouteStop;
+import com.roambupt.service.space.plan.TransportMode;
 import com.roambupt.service.space.plan.TravelMode;
 import com.roambupt.service.space.service.SpaceService;
 import com.roambupt.service.space.repository.entity.RouteEdgeDO;
@@ -91,9 +93,10 @@ public class SpaceServiceImpl implements SpaceService {
 
     private List<RoutePlanVO> doPlan(RouteQuery query, int limit) {
         TravelMode mode = parseMode(query.mode());
+        TransportMode transportMode = parseTravelMode(query.travelMode());
         List<RouteStop> stops = resolveStops(query.stops());
 
-        String cacheKey = mode + ":" + limit + ":" + stops.stream()
+        String cacheKey = mode + ":" + transportMode + ":" + limit + ":" + stops.stream()
                 .map(stop -> String.valueOf(stop.nodeId()))
                 .reduce("", (a, b) -> a + "-" + b);
         CachedPlans cached = planCache.get(cacheKey);
@@ -109,8 +112,8 @@ public class SpaceServiceImpl implements SpaceService {
         Map<Long, Double> factors = trafficRecorder.factors(allEdgeIds(graph));
 
         List<RoutePlan> plans = limit == 1
-                ? routePlanner.plan(graph, stops, mode, factors).map(List::of).orElse(List.of())
-                : routePlanner.alternatives(graph, stops, mode, factors, limit);
+                ? routePlanner.plan(graph, stops, mode, transportMode, factors).map(List::of).orElse(List.of())
+                : routePlanner.alternatives(graph, stops, mode, transportMode, factors, limit);
         if (plans.isEmpty()) {
             return List.of();
         }
@@ -143,6 +146,18 @@ public class SpaceServiceImpl implements SpaceService {
         }
     }
 
+    private TransportMode parseTravelMode(String travelMode) {
+        if (StringUtils.isBlank(travelMode)) {
+            return TransportMode.MIXED;
+        }
+        try {
+            return TransportMode.valueOf(travelMode.toUpperCase());
+        } catch (IllegalArgumentException e) {
+            throw new BusinessException(StatusEnum.PARAM_ERROR,
+                    "travelMode 只能是 WALK / BIKE / MIXED");
+        }
+    }
+
     private List<RouteStop> resolveStops(List<RouteStopRequest> requested) {
         if (requested == null || requested.size() < 2) {
             throw new BusinessException(StatusEnum.PARAM_ERROR, "至少需要两个地点");
@@ -170,13 +185,15 @@ public class SpaceServiceImpl implements SpaceService {
         List<Long> nodeIds = new ArrayList<>();
         long current = stops.get(0).nodeId();
         nodeIds.add(current);
-        for (var edge : plan.edges()) {
+        for (RouteStep step : plan.steps()) {
+            var edge = step.edge();
             long next = edge.from() == current ? edge.to() : edge.from();
             segments.add(new RouteSegmentVO(
                     graph.names().getOrDefault(current, String.valueOf(current)),
                     graph.names().getOrDefault(next, String.valueOf(next)),
                     edge.distanceMeters(), edge.timeSeconds(),
-                    factors.getOrDefault(edge.edgeId(), 1.0), edge.edgeType()));
+                    factors.getOrDefault(edge.edgeId(), 1.0), edge.edgeType(),
+                    step.mode().name()));
             nodeIds.add(next);
             current = next;
         }

@@ -15,9 +15,9 @@ RouteController
 
 SpaceServiceImpl
  ├─ RouteGraphProvider.load()          读 route_node / route_edge，进程内缓存
- ├─ RoutePlanner.plan(graph, stops, mode)   纯函数，无 Spring 依赖
+ ├─ RoutePlanner.plan(graph, stops, 代价口径, 交通方式)   纯函数，无 Spring 依赖
  ├─ RouteTrafficRecorder.record(path)   Redis 分钟桶，失败不影响返回
- └─ TtlCache                           同起终点的短缓存（60s）
+ └─ TtlCache                           同起终点、同口径、同交通方式的短缓存（60s）
 
 PostRouteService
  ├─ PostTopicQuery.listByPost(postId)   取有序地点（post 域提供）
@@ -29,24 +29,35 @@ PostRouteService
 
 ```java
 // API 层（roam-api）
-public record RouteStopRequest(Long topicId, Integer sortNo) {}
-public record RouteQuery(List<RouteStopRequest> stops, String mode) {}   // mode: DISTANCE/TIME/MIXED
-public record RouteSegmentVO(Long fromNodeId, String fromName, Long toNodeId, String toName,
-                             int distanceMeters, int timeSeconds, double congestion, String edgeType) {}
+public record RouteStopRequest(Long topicId) {}
+public record RouteQuery(List<RouteStopRequest> stops, String mode, String travelMode) {}
+// mode: DISTANCE/TIME/MIXED（代价口径）；travelMode: WALK/BIKE/MIXED（交通方式），均缺省 MIXED
+public record RouteSegmentVO(String fromName, String toName, int distanceMeters, int timeSeconds,
+                             double congestion, String edgeType, String travelMode) {}
 public record RoutePlanVO(List<RouteSegmentVO> segments, int totalDistanceMeters,
                           int totalTimeSeconds, List<Long> nodeIds, double maxCongestion) {}
 public record RouteResponse(List<RoutePlanVO> plans) {}
 
 // service 层
 public record RouteStop(long nodeId, String name) {}
-public record RouteEdge(long edgeId, long from, long to, int distance, int time,
-                        String type, boolean bikeAllowed) {}
-public record RouteGraph(Map<Long, List<RouteEdge>> adjacency, Map<Long, String> names) {}
-public record RoutePlan(List<RouteEdge> edges, int distance, int time, double maxCongestion) {}
+public record RouteEdge(long edgeId, long from, long to, int distanceMeters, int timeSeconds,
+                        String edgeType, double congestionFactor, boolean bikeAllowed) {}
+public record RouteGraph(Map<Long, String> names, Map<Long, List<RouteEdge>> adjacency) {}
+public record RouteStep(RouteEdge edge, LegMode mode) {}
+public record RoutePlan(List<RouteStep> steps, int distanceMeters, int timeSeconds, double maxCongestion) {}
+
+public enum TravelMode { DISTANCE, TIME, MIXED }   // 代价口径
+public enum TransportMode { WALK, BIKE, MIXED }    // 请求的交通方式
+public enum LegMode { WALK, BIKE }                  // 一段路实际怎么走
+public record TravelState(long nodeId, LegMode mode) {}
 
 public interface RoutePlanner {
-    RoutePlan plan(RouteGraph graph, List<RouteStop> stops, TravelMode mode);
-    List<RoutePlan> alternatives(RouteGraph graph, List<RouteStop> stops, TravelMode mode, int limit);
+    Optional<RoutePlan> plan(RouteGraph graph, List<RouteStop> stops, TravelMode mode,
+                             TransportMode transportMode, Map<Long, Double> edgeFactors);
+    List<RoutePlan> alternatives(RouteGraph graph, List<RouteStop> stops, TravelMode mode,
+                                 TransportMode transportMode, Map<Long, Double> edgeFactors, int limit);
+    double weightOf(RouteEdge edge, TravelMode mode, LegMode currentMode, LegMode nextMode,
+                    Map<Long, Double> edgeFactors);
 }
 ```
 
@@ -72,7 +83,49 @@ factor = 1 + K * u / (1 - u)                      // 排队论 M/M/1 形态，K 
 `u = 0` 时 factor = 1（不放大）；`u` 越接近 1，放大越快，最忙的边会明显变慢，方案自然绕开。
 窗口默认 5 分钟，与 TTL 一致；`K` 与窗口都放配置，不写死。
 
-## 4. 协调
+## 4. 交通方式
+
+`TravelMode`（DISTANCE / TIME / MIXED）和 `TransportMode`（WALK / BIKE / MIXED）是**两个独立维度**，可以自由组合：
+
+| 维度 | 回答的问题 | 取值 |
+|---|---|---|
+| `TravelMode` | 拿什么比较两条路 | 距离 / 时间（计拥挤度） |
+| `TransportMode` | 允许怎么走 | 只步行 / 只骑行 / 允许混用 |
+
+请求用 `travelMode` 表达交通方式，缺省 `MIXED`；与 `mode` 各自解析、各自校验，非法值同样是 `4001`。
+
+**状态空间**。Dijkstra 的状态从 `nodeId` 扩成 `TravelState(nodeId, LegMode)`：同一条边在步行和骑行下是两个不同状态，
+所以「骑到路口再改步行」可以被单独计价，而不会把两种走法混成一个节点距离。
+
+**每条边允许的走法**：
+
+- 步行永远允许；
+- 只有 `route_edge.bike_allowed = 1` 时才额外允许骑行；
+- `WALK` 偏好只保留步行，`BIKE` 偏好只保留骑行（不可骑行 = 这条边走不通），`MIXED` 两种都保留。
+
+**代价**（`factor` = 动态拥挤系数，缺失按 1.0）：
+
+```
+DISTANCE 口径：边权 = distance_meters
+TIME / MIXED 口径：边权 = time_seconds × edge.congestion_factor × factor
+                    骑行再 × BIKE_TIME_FACTOR = 0.5
+                    若上一步是 BIKE、这一步是 WALK，再 + 60 秒换乘惩罚
+```
+
+`DISTANCE` 口径下的取舍：交通方式只影响「能否通行」和分段标注，**不改权重公式**（距离就是距离，不把 60 秒惩罚折算成米）。
+代价是「最短 + 骑行」可能比「最短 + 混合」更绕远；要按时间比较就应改用 `TIME`，口径由调用方选。
+
+**换乘惩罚**只惩罚「骑行 → 步行」这一个方向（`BIKE_TO_WALK_SWITCH_PENALTY_SECONDS = 60`），
+用来避免为了省一点时间反复上下车；步行起步或步行 → 骑行不额外加价。
+
+**分段标注**。`RouteSegmentVO.travelMode` 写这一段实际采用的 `WALK` / `BIKE`；`RoutePlan.timeSeconds` 按实际走法折算
+（骑行按 0.5 倍），不含换乘惩罚——惩罚是算法里的劝退项，不是真的等待时间。
+
+**不可骑行的失败语义**。`travelMode=BIKE` 时遇到不可骑行的边不做静默降级：该段不可达 → 整个方案为空 →
+接口返回与「起终点不连通」相同的 `404`（`RouteController` 统一口径），前端提示规划失败。
+选 `MIXED` 或 `WALK` 才允许走这些边。
+
+## 5. 协调
 
 **我从谁拿数据**
 
@@ -96,18 +149,19 @@ factor = 1 + K * u / (1 - u)                      // 排队论 M/M/1 形态，K 
 - post 域拿不到帖子 → `404`；帖子没有地点 → `4001`。
 - Redis 不可用 → 拥挤度按 0 处理，路线照常返回（降级不报错）。
 
-## 5. 失败语义
+## 6. 失败语义
 
 | 场景 | 返回 |
 |---|---|
 | 起点或终点缺少 `node_id` | `4001`「该地点暂不支持路线」 |
-| 起终点不连通 | `404`「两点之间没有可走的路」 |
+| 起终点不连通（含 `travelMode=BIKE` 时不可全程骑行） | `404`「两点之间没有可走的路」 |
 | `stops` 为空或超过 6 个 | `4001` |
 | `mode` 不在枚举内 | `4001` |
+| `travelMode` 不在枚举内 | `4001`「travelMode 只能是 WALK / BIKE / MIXED」 |
 | 帖子没有地点主题 | `4001`「这条帖子没有地点」 |
 | 图数据为空 | `503`「路网数据未就绪」 |
 
-## 6. 前端契约
+## 7. 前端契约
 
 地图页一次拿图、按需拿方案：
 
@@ -116,16 +170,17 @@ factor = 1 + K * u / (1 - u)                      // 排队论 M/M/1 形态，K 
 { "nodes": [{"id": 12, "name": "教三楼", "x": 0.42, "y": 0.61, "type": "BUILDING"}],
   "edges": [{"from": 12, "to": 15, "type": "WALK", "distance": 180}] }
 
-// POST /api/v1/nav/routes  { "stops": [{"topicId": 79}, {"topicId": 113}], "mode": "MIXED" }
+// POST /api/v1/nav/routes  { "stops": [{"topicId": 79}, {"topicId": 113}],
+//                            "mode": "MIXED", "travelMode": "MIXED" }
 { "plans": [{ "segments": [{"fromName": "教三楼", "toName": "学一食堂",
-    "distanceMeters": 420, "timeSeconds": 330, "congestion": 1.4}],
+    "distanceMeters": 420, "timeSeconds": 330, "congestion": 1.4, "travelMode": "BIKE"}],
     "totalDistanceMeters": 420, "totalTimeSeconds": 330, "maxCongestion": 1.4 }] }
 ```
 
 `x/y` 是底图比例坐标（0–1），前端按**底图实际像素**换算（`x*748, y*1089`），不引入地图 SDK。
 底图文件 `frontend/public/map.png` 来自 travel-bupt 的 OSM 截图，节点坐标就是按它标定的，所以直接叠加即可对齐。
 
-## 7. 实测记录（2026-11-21）
+## 8. 实测记录（2026-11-21）
 
 - 教三楼（topic 79）→ 学一食堂（topic 113）：`MIXED` 出 12 段，总距离与耗时均为正数。
 - 连续请求 6 次后：`maxCongestion = 7.0`，走同一段的系数明显上升；Redis 里当前分钟只有 1 个桶键 `roam:traffic:{yyyyMMddHHmm}`，内含 81 个 field。
@@ -133,10 +188,10 @@ factor = 1 + K * u / (1 - u)                      // 排队论 M/M/1 形态，K 
 - 底图：`/nav/map` 返回 372 节点 / 446 边，前端 SVG 一次画完，方案切换只换高亮折线。
 - 帖子路线：post 35（校训石→图书馆→学生食堂）实测 551 米 / 约 7 分钟。
 
-## 8. 测试接缝
+## 9. 测试接缝
 
 | 接缝 | 用例 |
 |---|---|
-| `RoutePlanner`（纯函数） | 已知小图最短路、绕行方案、权重切换后结果变化、禁边后走次优 |
+| `RoutePlanner`（纯函数） | 已知小图最短路、绕行方案、权重切换后结果变化、禁边后走次优；骑行半价、BIKE 遇不可骑行边不可达、MIXED 中途换乘、换乘惩罚 |
 | `RouteTrafficRecorder` | 记录后权重上升、超过窗口后回落 |
-| HTTP | `路线_正常_返回分段`、`路线_不连通_404`、`地点无节点_4001`、`帖子路线_按排序串联` |
+| HTTP | `路线_正常_返回分段`、`路线_不连通_404`、`地点无节点_4001`、`帖子路线_按排序串联`；`travelMode` 的 WALK/BIKE/MIXED 与缺省取值 |

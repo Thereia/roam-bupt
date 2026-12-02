@@ -39,6 +39,9 @@ class SpaceApiTest {
     /** 教三楼 与 学一食堂，两个都有 node_id 且连通。 */
     private static final long TEACHING = 79L;
     private static final long CANTEEN = 113L;
+    /** 这两个地点所在的 11211 片区有可骑行路段，用来验证「骑行可达」。 */
+    private static final long BIKE_START = 66L;
+    private static final long BIKE_END = 73L;
 
     @TestConfiguration
     static class FakeStoreConfig {
@@ -76,6 +79,14 @@ class SpaceApiTest {
                 .mapToObj(id -> Map.<String, Object>of("topicId", id))
                 .toList();
         return objectMapper.writeValueAsString(Map.of("stops", stops, "mode", "MIXED"));
+    }
+
+    private String bodyWithTravelMode(String travelMode, long... topicIds) throws Exception {
+        List<Map<String, Object>> stops = java.util.Arrays.stream(topicIds)
+                .mapToObj(id -> Map.<String, Object>of("topicId", id))
+                .toList();
+        return objectMapper.writeValueAsString(Map.of(
+                "stops", stops, "mode", "MIXED", "travelMode", travelMode));
     }
 
     @Test
@@ -204,5 +215,68 @@ class SpaceApiTest {
         mockMvc.perform(get("/api/v1/posts/" + post.getId() + "/route"))
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.code").value(4001));
+    }
+
+    @Test
+    void 交通方式_步行时每段都标步行() throws Exception {
+        mockMvc.perform(post("/api/v1/nav/route")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(bodyWithTravelMode("WALK", TEACHING, CANTEEN)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.segments[*].travelMode")
+                        .value(org.hamcrest.Matchers.everyItem(org.hamcrest.Matchers.is("WALK"))));
+    }
+
+    @Test
+    void 交通方式_骑行且全程可骑行时每段都标骑行() throws Exception {
+        mockMvc.perform(post("/api/v1/nav/route")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(bodyWithTravelMode("BIKE", BIKE_START, BIKE_END)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.segments[*].travelMode")
+                        .value(org.hamcrest.Matchers.everyItem(org.hamcrest.Matchers.is("BIKE"))))
+                .andExpect(jsonPath("$.data.totalTimeSeconds").value(org.hamcrest.Matchers.greaterThan(0)));
+    }
+
+    @Test
+    void 交通方式_骑行遇到不可骑行的路返回不可达() throws Exception {
+        // 教三楼的出边全是不可骑行，骑行视角下这条路走不通，不能静默退回步行
+        mockMvc.perform(post("/api/v1/nav/route")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(bodyWithTravelMode("BIKE", TEACHING, CANTEEN)))
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.code").value(404));
+    }
+
+    @Test
+    void 交通方式_混合时允许中途换方式() throws Exception {
+        String response = mockMvc.perform(post("/api/v1/nav/route")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(bodyWithTravelMode("MIXED", TEACHING, CANTEEN)))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString();
+        java.util.Set<String> modes = new java.util.HashSet<>();
+        objectMapper.readTree(response).at("/data/segments")
+                .forEach(segment -> modes.add(segment.at("/travelMode").asText()));
+        org.assertj.core.api.Assertions.assertThat(modes)
+                .contains("WALK", "BIKE");
+    }
+
+    @Test
+    void 交通方式_缺省等价于混合() throws Exception {
+        String defaultBody = body(TEACHING, CANTEEN);
+        String mixedBody = bodyWithTravelMode("MIXED", TEACHING, CANTEEN);
+        String withDefault = mockMvc.perform(post("/api/v1/nav/route")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(defaultBody))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString();
+        String withMixed = mockMvc.perform(post("/api/v1/nav/route")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(mixedBody))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString();
+        org.assertj.core.api.Assertions.assertThat(objectMapper.readTree(withDefault).at("/data"))
+                .isEqualTo(objectMapper.readTree(withMixed).at("/data"));
     }
 }

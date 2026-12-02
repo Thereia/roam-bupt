@@ -6,7 +6,6 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -16,6 +15,9 @@ import java.util.Set;
 /**
  * Dijkstra 实现。无向图，多地点按顺序逐段求解后拼接。
  *
+ * <p>状态是 {@link TravelState}（节点 + 走法），不是单纯的节点：同一条边的步行与骑行
+ * 是两个不同状态，所以「骑到路口再改步行」可以被单独定价。</p>
+ *
  * <p>多方案做法：先求最优；再逐条禁用最优路径上的边重算，去重后取前 limit 条。
  * 不做 k 短路算法——这个规模下禁边重算足够，且更容易解释。</p>
  */
@@ -23,23 +25,28 @@ import java.util.Set;
 public class DijkstraRoutePlanner implements RoutePlanner {
 
     private static final double DEFAULT_FACTOR = 1.0;
+    /** 骑行按步行耗时的一半计。 */
+    private static final double BIKE_TIME_FACTOR = 0.5;
+    /** 骑行换步行的一次性惩罚：避免为省时间反复上下车。 */
+    private static final int BIKE_TO_WALK_SWITCH_PENALTY_SECONDS = 60;
 
     @Override
     public Optional<RoutePlan> plan(RouteGraph graph, List<RouteStop> stops, TravelMode mode,
-                                    Map<Long, Double> edgeFactors) {
-        return planAvoiding(graph, stops, mode, edgeFactors, Set.of());
+                                    TransportMode transportMode, Map<Long, Double> edgeFactors) {
+        return planAvoiding(graph, stops, mode, transportMode, edgeFactors, Set.of());
     }
 
     @Override
     public List<RoutePlan> alternatives(RouteGraph graph, List<RouteStop> stops, TravelMode mode,
-                                        Map<Long, Double> edgeFactors, int limit) {
+                                        TransportMode transportMode, Map<Long, Double> edgeFactors,
+                                        int limit) {
         if (limit <= 0) {
             return List.of();
         }
         List<RoutePlan> plans = new ArrayList<>();
         Set<String> seen = new HashSet<>();
 
-        plan(graph, stops, mode, edgeFactors).ifPresent(best -> {
+        plan(graph, stops, mode, transportMode, edgeFactors).ifPresent(best -> {
             plans.add(best);
             seen.add(signature(best));
         });
@@ -53,7 +60,7 @@ public class DijkstraRoutePlanner implements RoutePlanner {
             }
             Set<Long> banned = new HashSet<>();
             banned.add(edge.edgeId());
-            planAvoiding(graph, stops, mode, edgeFactors, banned).ifPresent(candidate -> {
+            planAvoiding(graph, stops, mode, transportMode, edgeFactors, banned).ifPresent(candidate -> {
                 if (seen.add(signature(candidate))) {
                     plans.add(candidate);
                 }
@@ -65,34 +72,44 @@ public class DijkstraRoutePlanner implements RoutePlanner {
     }
 
     @Override
-    public double weightOf(RouteEdge edge, TravelMode mode, Map<Long, Double> edgeFactors) {
+    public double weightOf(RouteEdge edge, TravelMode mode, LegMode currentMode, LegMode nextMode,
+                           Map<Long, Double> edgeFactors) {
+        if (mode == TravelMode.DISTANCE) {
+            // 距离口径下交通方式只决定能否通行与分段标注，不改变权重公式。
+            return edge.distanceMeters();
+        }
         double factor = edgeFactors.getOrDefault(edge.edgeId(), DEFAULT_FACTOR);
-        return switch (mode) {
-            case DISTANCE -> edge.distanceMeters();
-            case TIME, MIXED -> edge.timeSeconds() * edge.congestionFactor() * factor;
-        };
+        double cost = edge.timeSeconds() * edge.congestionFactor() * factor;
+        if (nextMode == LegMode.BIKE) {
+            cost *= BIKE_TIME_FACTOR;
+        }
+        if (currentMode == LegMode.BIKE && nextMode == LegMode.WALK) {
+            cost += BIKE_TO_WALK_SWITCH_PENALTY_SECONDS;
+        }
+        return cost;
     }
 
     private Optional<RoutePlan> planAvoiding(RouteGraph graph, List<RouteStop> stops, TravelMode mode,
-                                             Map<Long, Double> edgeFactors, Set<Long> banned) {
+                                             TransportMode transportMode, Map<Long, Double> edgeFactors,
+                                             Set<Long> banned) {
         if (stops == null || stops.size() < 2) {
             return Optional.empty();
         }
-        List<RouteEdge> edges = new ArrayList<>();
+        List<RouteStep> steps = new ArrayList<>();
         for (int i = 0; i < stops.size() - 1; i++) {
-            Optional<List<RouteEdge>> leg = shortestPath(graph, stops.get(i).nodeId(),
-                    stops.get(i + 1).nodeId(), mode, edgeFactors, banned);
+            Optional<List<RouteStep>> leg = shortestPath(graph, stops.get(i).nodeId(),
+                    stops.get(i + 1).nodeId(), mode, transportMode, edgeFactors, banned);
             if (leg.isEmpty()) {
                 return Optional.empty();
             }
-            edges.addAll(leg.get());
+            steps.addAll(leg.get());
         }
-        return Optional.of(summarize(edges, edgeFactors));
+        return Optional.of(summarize(steps, edgeFactors));
     }
 
-    private Optional<List<RouteEdge>> shortestPath(RouteGraph graph, long from, long to,
-                                                   TravelMode mode, Map<Long, Double> edgeFactors,
-                                                   Set<Long> banned) {
+    private Optional<List<RouteStep>> shortestPath(RouteGraph graph, long from, long to,
+                                                   TravelMode mode, TransportMode transportMode,
+                                                   Map<Long, Double> edgeFactors, Set<Long> banned) {
         if (from == to) {
             return Optional.of(List.of());
         }
@@ -100,73 +117,120 @@ public class DijkstraRoutePlanner implements RoutePlanner {
             return Optional.empty();
         }
 
-        Map<Long, Double> dist = new HashMap<>();
-        Map<Long, RouteEdge> prevEdge = new HashMap<>();
-        PriorityQueue<long[]> queue = new PriorityQueue<>(Comparator.comparingDouble(a -> Double.longBitsToDouble(a[1])));
-        dist.put(from, 0.0);
-        queue.add(new long[]{from, Double.doubleToLongBits(0.0)});
-        Set<Long> settled = new LinkedHashSet<>();
+        Map<TravelState, Double> dist = new HashMap<>();
+        Map<TravelState, TravelState> previous = new HashMap<>();
+        Map<TravelState, RouteEdge> previousEdge = new HashMap<>();
+        PriorityQueue<StateCost> queue = new PriorityQueue<>(Comparator.comparingDouble(StateCost::cost));
+        Set<TravelState> settled = new HashSet<>();
 
+        for (LegMode startMode : startModes(transportMode)) {
+            TravelState start = new TravelState(from, startMode);
+            dist.put(start, 0.0);
+            queue.add(new StateCost(start, 0.0));
+        }
+
+        TravelState target = null;
         while (!queue.isEmpty()) {
-            long[] head = queue.poll();
-            long node = head[0];
-            double cost = Double.longBitsToDouble(head[1]);
-            if (!settled.add(node)) {
+            StateCost head = queue.poll();
+            TravelState state = head.state();
+            if (settled.contains(state) || head.cost() > dist.getOrDefault(state, Double.MAX_VALUE)) {
                 continue;
             }
-            if (node == to) {
+            settled.add(state);
+            if (state.nodeId() == to) {
+                // 队列按代价有序，第一个弹出的终点状态就是最优的（MIXED 下会自动比较两种走法）。
+                target = state;
                 break;
             }
-            for (RouteEdge edge : graph.edgesFrom(node)) {
+            for (RouteEdge edge : graph.edgesFrom(state.nodeId())) {
                 if (banned.contains(edge.edgeId())) {
                     continue;
                 }
-                long next = edge.from() == node ? edge.to() : edge.from();
-                double candidate = cost + weightOf(edge, mode, edgeFactors);
-                Double known = dist.get(next);
-                if (known == null || candidate < known) {
-                    dist.put(next, candidate);
-                    prevEdge.put(next, edge);
-                    queue.add(new long[]{next, Double.doubleToLongBits(candidate)});
+                long next = edge.from() == state.nodeId() ? edge.to() : edge.from();
+                for (LegMode nextMode : nextModes(transportMode, edge)) {
+                    double candidate = head.cost() + weightOf(edge, mode, state.mode(), nextMode, edgeFactors);
+                    TravelState nextState = new TravelState(next, nextMode);
+                    Double known = dist.get(nextState);
+                    if (known == null || candidate < known) {
+                        dist.put(nextState, candidate);
+                        previous.put(nextState, state);
+                        previousEdge.put(nextState, edge);
+                        queue.add(new StateCost(nextState, candidate));
+                    }
                 }
             }
         }
 
-        if (!dist.containsKey(to)) {
+        if (target == null) {
             return Optional.empty();
         }
-        List<RouteEdge> path = new ArrayList<>();
-        long cursor = to;
-        while (cursor != from) {
-            RouteEdge edge = prevEdge.get(cursor);
+        List<RouteStep> path = new ArrayList<>();
+        TravelState cursor = target;
+        while (previous.containsKey(cursor)) {
+            RouteEdge edge = previousEdge.get(cursor);
             if (edge == null) {
                 return Optional.empty();
             }
-            path.add(edge);
-            cursor = edge.from() == cursor ? edge.to() : edge.from();
+            path.add(new RouteStep(edge, cursor.mode()));
+            cursor = previous.get(cursor);
+        }
+        if (cursor.nodeId() != from) {
+            return Optional.empty();
         }
         java.util.Collections.reverse(path);
         return Optional.of(path);
     }
 
-    private RoutePlan summarize(List<RouteEdge> edges, Map<Long, Double> edgeFactors) {
+    private List<LegMode> startModes(TransportMode transportMode) {
+        return switch (transportMode) {
+            case WALK -> List.of(LegMode.WALK);
+            case BIKE -> List.of(LegMode.BIKE);
+            case MIXED -> List.of(LegMode.WALK, LegMode.BIKE);
+        };
+    }
+
+    /**
+     * 这条边允许的走法：步行永远允许；只有 bike_allowed 才额外允许骑行。
+     * WALK / BIKE 偏好下只保留对应的一种，所以骑行偏好遇到不可骑行的边就是走不通。
+     */
+    private List<LegMode> nextModes(TransportMode transportMode, RouteEdge edge) {
+        return switch (transportMode) {
+            case WALK -> List.of(LegMode.WALK);
+            case BIKE -> edge.bikeAllowed() ? List.of(LegMode.BIKE) : List.of();
+            case MIXED -> edge.bikeAllowed()
+                    ? List.of(LegMode.WALK, LegMode.BIKE)
+                    : List.of(LegMode.WALK);
+        };
+    }
+
+    private RoutePlan summarize(List<RouteStep> steps, Map<Long, Double> edgeFactors) {
         int distance = 0;
-        int time = 0;
+        double time = 0;
         double maxCongestion = DEFAULT_FACTOR;
-        for (RouteEdge edge : edges) {
+        for (RouteStep step : steps) {
+            RouteEdge edge = step.edge();
             distance += edge.distanceMeters();
-            time += edge.timeSeconds();
+            time += step.mode() == LegMode.BIKE ? edge.timeSeconds() * BIKE_TIME_FACTOR : edge.timeSeconds();
             maxCongestion = Math.max(maxCongestion, edgeFactors.getOrDefault(edge.edgeId(), DEFAULT_FACTOR));
         }
-        return new RoutePlan(List.copyOf(edges), distance, time, maxCongestion);
+        return new RoutePlan(List.copyOf(steps), distance, (int) Math.round(time), maxCongestion);
     }
 
     private double totalWeight(RoutePlan plan, TravelMode mode, Map<Long, Double> edgeFactors) {
-        return plan.edges().stream().mapToDouble(edge -> weightOf(edge, mode, edgeFactors)).sum();
+        double total = 0;
+        LegMode previousMode = plan.steps().isEmpty() ? LegMode.WALK : plan.steps().get(0).mode();
+        for (RouteStep step : plan.steps()) {
+            total += weightOf(step.edge(), mode, previousMode, step.mode(), edgeFactors);
+            previousMode = step.mode();
+        }
+        return total;
     }
 
     private String signature(RoutePlan plan) {
         return plan.edges().stream().map(edge -> String.valueOf(edge.edgeId()))
                 .reduce("", (a, b) -> a + "-" + b);
+    }
+
+    private record StateCost(TravelState state, double cost) {
     }
 }

@@ -24,6 +24,14 @@ const MODES = [
 ]
 const mode = ref('MIXED')
 
+// 交通方式：MIXED 允许算法按代价混用步行与骑行
+const TRAVEL_MODES = [
+  { key: 'MIXED', label: '混合' },
+  { key: 'WALK', label: '步行' },
+  { key: 'BIKE', label: '骑行' },
+]
+const travelMode = ref('MIXED')
+
 // 多目的地：至少 2 个点，可插入途经点（最多 9 个）
 const stops = ref([emptyStop(), emptyStop()])
 const suggestionIndex = ref(-1)
@@ -232,7 +240,7 @@ async function plan() {
   planning.value = true
   planError.value = ''
   try {
-    plans.value = await planRoutes(filled.value.map((place) => place.id), mode.value)
+    plans.value = await planRoutes(filled.value.map((place) => place.id), mode.value, travelMode.value)
     selected.value = 0
   } catch (err) {
     planError.value = err.message || '规划失败'
@@ -309,6 +317,9 @@ onMounted(async () => {
           <button type="button" class="btn" :disabled="stops.length >= 9" @click="addStop">+ 途经点</button>
           <select v-model="mode" class="mode-select" aria-label="路线策略">
             <option v-for="item in MODES" :key="item.key" :value="item.key">{{ item.label }}</option>
+          </select>
+          <select v-model="travelMode" class="mode-select" aria-label="交通方式">
+            <option v-for="item in TRAVEL_MODES" :key="item.key" :value="item.key">{{ item.label }}</option>
           </select>
           <button type="button" class="btn primary" :disabled="!canPlan || planning" @click="plan">
             {{ planning ? '规划中…' : '规划路线' }}
