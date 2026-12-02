@@ -19,4 +19,5 @@
     <include file="liquibase/changelog/012_notify_outbox.xml"/>
     <include file="liquibase/changelog/013_notify_outbox_tx.xml"/>
     <include file="liquibase/changelog/014_route_bike_allowed.xml"/>
+    <include file="liquibase/changelog/015_drop_indoor_nodes.xml"/>
 </databaseChangeLog>

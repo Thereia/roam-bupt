@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog
+        xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+        xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+        xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
+        http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-4.20.xsd">
+
+    <!--
+        路网里混进了室内子图：140 个节点带 building_id、floor 1–5（楼内走廊「路口」、
+        教室、卫生间、开水间、楼梯、电梯，以及 N101-103 这类房间号）。
+        它们和校园路网连在一起，导致一次户外寻路可能穿过 2 米长的「楼梯/电梯」边，
+        骑行结果随多出那一条推行惩罚而波动，和「校园地点之间怎么走」的语义也不符。
+
+        已确认：67 个启用地点挂的节点 building_id 全为 NULL，删除室内子图不影响地点可达性。
+    -->
+    <changeSet id="015-drop-indoor-nodes" author="roam">
+        <comment>删除室内子图（building_id 非空的节点及其边），只保留校园路网</comment>
+        <sql>
+            DELETE e FROM route_edge e
+            JOIN route_node a ON a.node_id = e.from_node_id
+            JOIN route_node b ON b.node_id = e.to_node_id
+            WHERE a.building_id IS NOT NULL OR b.building_id IS NOT NULL;
+        </sql>
+        <sql>
+            DELETE FROM route_node WHERE building_id IS NOT NULL;
+        </sql>
+        <rollback>
+            <sql>-- 室内子图来自 007_space 的导入，删除后无法从本变更集还原，需要重新执行 007 的种子导入</sql>
+        </rollback>
+    </changeSet>
+</databaseChangeLog>

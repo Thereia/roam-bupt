@@ -90,11 +90,12 @@ class SpaceApiTest {
     }
 
     @Test
-    void 底图_返回全部启用节点与边() throws Exception {
+    void 底图_返回校园路网且不含室内节点() throws Exception {
+        // 015 删掉室内子图后：232 个节点、278 条边，全部属于校园路网
         mockMvc.perform(get("/api/v1/nav/map"))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.data.nodes.length()").value(org.hamcrest.Matchers.greaterThan(300)))
-                .andExpect(jsonPath("$.data.edges.length()").value(org.hamcrest.Matchers.greaterThan(400)))
+                .andExpect(jsonPath("$.data.nodes.length()").value(org.hamcrest.Matchers.greaterThan(200)))
+                .andExpect(jsonPath("$.data.edges.length()").value(org.hamcrest.Matchers.greaterThan(250)))
                 .andExpect(jsonPath("$.data.nodes[0].x").value(org.hamcrest.Matchers.greaterThan(0.0)));
     }
 

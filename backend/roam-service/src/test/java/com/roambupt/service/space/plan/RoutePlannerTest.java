@@ -147,10 +147,10 @@ class RoutePlannerTest {
     }
 
     @Test
-    void 骑行_遇到电梯下车推行_仍然可达且该段标步行() {
-        // 电梯不可骑行：不判不可达，按「步行时间 + 固定推行惩罚」计价，分段标 WALK
-        RouteEdge elevator = edge(50, 1, 2, 10, 100, false, "ELEVATOR");
-        RouteGraph g = RouteGraph.of(Map.of(1L, "A", 2L, "B"), List.of(elevator));
+    void 骑行_遇到不可骑行边下车推行_仍然可达且该段标步行() {
+        // 不可骑行的边（如楼梯）：不判不可达，按「步行时间 + 固定推行惩罚」计价，分段标 WALK
+        RouteEdge stairs = edge(50, 1, 2, 10, 100, false, "STAIR");
+        RouteGraph g = RouteGraph.of(Map.of(1L, "A", 2L, "B"), List.of(stairs));
 
         Optional<RoutePlan> plan = planner.plan(g, stops(1, 2), TravelMode.TIME,
                 TransportMode.BIKE, Map.of());
@@ -158,9 +158,9 @@ class RoutePlannerTest {
         assertThat(plan).isPresent();
         assertThat(plan.get().steps()).extracting(RouteStep::mode).containsExactly(LegMode.WALK);
         assertThat(plan.get().timeSeconds()).isEqualTo(100);
-        assertThat(planner.weightOf(elevator, TravelMode.TIME, TransportMode.BIKE,
+        assertThat(planner.weightOf(stairs, TravelMode.TIME, TransportMode.BIKE,
                 LegMode.BIKE, LegMode.WALK, Map.of())).isEqualTo(160.0);
-        assertThat(planner.weightOf(elevator, TravelMode.TIME, TransportMode.BIKE,
+        assertThat(planner.weightOf(stairs, TravelMode.TIME, TransportMode.BIKE,
                 LegMode.WALK, LegMode.WALK, Map.of())).isEqualTo(160.0);
     }
 

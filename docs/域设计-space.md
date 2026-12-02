@@ -67,7 +67,8 @@ public interface RoutePlanner {
 
 - `route_node`：`node_id, name, type, x_ratio, y_ratio, building_id, floor, poi_category, enabled`
 - `route_edge`：`edge_id, from_node_id, to_node_id, distance_meters, time_seconds, edge_type, bike_allowed, congestion_factor, enabled`
-- `bike_allowed` 由 Liquibase `014_route_bike_allowed.xml` 按**路面属性**重设：`ROAD=1`，`STAIR`/`ELEVATOR=0`。
+- `bike_allowed` 由 Liquibase `014_route_bike_allowed.xml` 按**路面属性**重设：`ROAD=1`；
+  室内子图（含 STAIR/ELEVATOR）已由 `015_drop_indoor_nodes.xml` 整体删除，现图里只剩 ROAD。
   原始标注只给长路段打了可骑，几米长的地点↔路口连接边是 0，会把骑行网络切碎，属于数据缺陷。
 - 静态数据由 CSV 灌入（`docs/数据导出说明.md`），**不建 route 表**，路线每次现算。
 - 导入后实测：372 节点 / 446 边，145 个 DESTINATION 全部能对上 `topic`；有 **1 个孤立 INTERSECTION**（无任何边），寻路时自然用不到，暂不处理。
@@ -103,7 +104,7 @@ factor = 1 + K * u / (1 - u)                      // 排队论 M/M/1 形态，K 
 
 - 步行永远允许；`route_edge.bike_allowed = 1` 的边才允许骑行；
 - `WALK`：只保留步行；
-- `BIKE`：走法由路面唯一确定——可骑行边骑，不可骑行边（楼梯/电梯/室内连接）**下车推行**，仍然可达；
+- `BIKE`：走法由路面唯一确定——可骑行边骑，不可骑行边**下车推行**，仍然可达（当前路网全部是 ROAD，这条分支留给以后接入的不可骑行路段）；
 - `MIXED`：可骑行边两种走法都保留，由代价选；不可骑行边只能步行。
 
 **代价**（`factor` = 动态拥挤系数，缺失按 1.0）：
@@ -120,7 +121,7 @@ TIME / MIXED 口径：基础时间 = time_seconds × edge.congestion_factor × f
 代价是「最短 + 骑行」可能比「最短 + 混合」更绕远；要按时间比较就应改用 `TIME`，口径由调用方选。
 
 **两种惩罚不是一回事**：`MIXED` 的 60 秒是「骑→走」换乘事件的一次性惩罚，避免反复上下车；
-`BIKE` 的 60 秒是**每段不可骑行边**的推行成本（不打 0.5 折 + 固定惩罚），所以能骑就骑，只在楼梯/电梯处下车。
+`BIKE` 的 60 秒是**每段不可骑行边**的推行成本（不打 0.5 折 + 固定惩罚），所以能骑就骑。
 两者都只影响寻路权重，不计入 `RoutePlan.timeSeconds`。
 
 **分段标注**。`RouteSegmentVO.travelMode` 写这一段实际采用的 `WALK` / `BIKE`；`RoutePlan.timeSeconds` 按实际走法折算
