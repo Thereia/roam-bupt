@@ -80,7 +80,8 @@ public final class StopOrderOptimizer {
 
 ## 3. 数据与字段
 
-- `route_node`：`node_id, name, type, x_ratio, y_ratio, building_id, floor, poi_category, enabled`
+- `route_node`：`node_id, name, type, x_ratio, y_ratio, poi_category, enabled`
+  （原 `building_id`/`floor` 只用于区分室内外，室内子图删除后由 016 一并去列）
 - `route_edge`：`edge_id, from_node_id, to_node_id, distance_meters, time_seconds, edge_type, bike_allowed, congestion_factor, enabled`
 - `bike_allowed` 由 Liquibase `014_route_bike_allowed.xml` 按**路面属性**重设：`ROAD=1`；
   室内子图（含 STAIR/ELEVATOR）已由 `015_drop_indoor_nodes.xml` 整体删除，现图里只剩 ROAD。

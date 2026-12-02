@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog
+        xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+        xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+        xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
+        http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-4.20.xsd">
+
+    <!--
+        building_id 与 floor 只为区分室内外节点而存在：室内子图已由 015 整段删除，
+        这两列在库里全为 NULL，代码里也没有任何读取点（RouteNodeDO 的字段一并删除）。
+        留着只会让后来的人以为路网还支持室内分层。
+    -->
+    <changeSet id="016-node-drop-indoor-columns" author="roam">
+        <comment>删除 route_node 的 building_id 与 floor：室内子图已删除，两列无数据也无读取点</comment>
+        <dropColumn tableName="route_node" columnName="building_id"/>
+        <dropColumn tableName="route_node" columnName="floor"/>
+        <rollback>
+            <addColumn tableName="route_node">
+                <column name="building_id" type="BIGINT UNSIGNED">
+                    <constraints nullable="true"/>
+                </column>
+                <column name="floor" type="INT">
+                    <constraints nullable="true"/>
+                </column>
+            </addColumn>
+        </rollback>
+    </changeSet>
+</databaseChangeLog>
