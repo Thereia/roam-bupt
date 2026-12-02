@@ -34,7 +34,12 @@ class RoutePlannerTest {
     }
 
     private RouteEdge edge(long id, long from, long to, int meters, int seconds, boolean bikeAllowed) {
-        return new RouteEdge(id, from, to, meters, seconds, "ROAD", 1.0, bikeAllowed);
+        return edge(id, from, to, meters, seconds, bikeAllowed, "ROAD");
+    }
+
+    private RouteEdge edge(long id, long from, long to, int meters, int seconds,
+                           boolean bikeAllowed, String edgeType) {
+        return new RouteEdge(id, from, to, meters, seconds, edgeType, 1.0, bikeAllowed);
     }
 
     private List<RouteStop> stops(long... ids) {
@@ -107,33 +112,56 @@ class RoutePlannerTest {
     @Test
     void 权重计算_混合模式用时间乘拥挤系数() {
         RouteEdge e = edge(20, 1, 2, 200, 100);
-        assertThat(planner.weightOf(e, TravelMode.DISTANCE, LegMode.WALK, LegMode.WALK, Map.of()))
-                .isEqualTo(200.0);
-        assertThat(planner.weightOf(e, TravelMode.TIME, LegMode.WALK, LegMode.WALK, Map.of()))
-                .isEqualTo(100.0);
-        assertThat(planner.weightOf(e, TravelMode.MIXED, LegMode.WALK, LegMode.WALK, Map.of(20L, 2.0)))
-                .isEqualTo(200.0);
+        assertThat(planner.weightOf(e, TravelMode.DISTANCE, TransportMode.MIXED,
+                LegMode.WALK, LegMode.WALK, Map.of())).isEqualTo(200.0);
+        assertThat(planner.weightOf(e, TravelMode.TIME, TransportMode.MIXED,
+                LegMode.WALK, LegMode.WALK, Map.of())).isEqualTo(100.0);
+        assertThat(planner.weightOf(e, TravelMode.MIXED, TransportMode.MIXED,
+                LegMode.WALK, LegMode.WALK, Map.of(20L, 2.0))).isEqualTo(200.0);
     }
 
     @Test
     void 骑行_时间权重是步行的一半() {
         RouteEdge e = edge(30, 1, 2, 100, 100, true);
 
-        assertThat(planner.weightOf(e, TravelMode.TIME, LegMode.WALK, LegMode.WALK, Map.of()))
-                .isEqualTo(100.0);
-        assertThat(planner.weightOf(e, TravelMode.TIME, LegMode.BIKE, LegMode.BIKE, Map.of()))
-                .isEqualTo(50.0);
+        assertThat(planner.weightOf(e, TravelMode.TIME, TransportMode.WALK,
+                LegMode.WALK, LegMode.WALK, Map.of())).isEqualTo(100.0);
+        assertThat(planner.weightOf(e, TravelMode.TIME, TransportMode.BIKE,
+                LegMode.BIKE, LegMode.BIKE, Map.of())).isEqualTo(50.0);
     }
 
     @Test
-    void 骑行_不可骑行的边不可达() {
-        RouteGraph onlyStair = RouteGraph.of(Map.of(1L, "A", 2L, "B"),
-                List.of(edge(40, 1, 2, 100, 100, false)));
+    void 骑行_同一段路比步行快() {
+        RouteGraph g = RouteGraph.of(Map.of(1L, "A", 2L, "B", 3L, "C"),
+                List.of(edge(40, 1, 2, 100, 100, true),
+                        edge(41, 2, 3, 100, 100, true)));
 
-        assertThat(planner.plan(onlyStair, stops(1, 2), TravelMode.TIME, TransportMode.BIKE, Map.of()))
-                .isEmpty();
-        assertThat(planner.plan(onlyStair, stops(1, 2), TravelMode.TIME, TransportMode.WALK, Map.of()))
-                .isPresent();
+        RoutePlan walk = planner.plan(g, stops(1, 3), TravelMode.TIME, TransportMode.WALK, Map.of())
+                .orElseThrow();
+        RoutePlan bike = planner.plan(g, stops(1, 3), TravelMode.TIME, TransportMode.BIKE, Map.of())
+                .orElseThrow();
+
+        assertThat(walk.timeSeconds()).isEqualTo(200);
+        assertThat(bike.timeSeconds()).isEqualTo(100);
+        assertThat(bike.steps()).extracting(RouteStep::mode).containsOnly(LegMode.BIKE);
+    }
+
+    @Test
+    void 骑行_遇到电梯下车推行_仍然可达且该段标步行() {
+        // 电梯不可骑行：不判不可达，按「步行时间 + 固定推行惩罚」计价，分段标 WALK
+        RouteEdge elevator = edge(50, 1, 2, 10, 100, false, "ELEVATOR");
+        RouteGraph g = RouteGraph.of(Map.of(1L, "A", 2L, "B"), List.of(elevator));
+
+        Optional<RoutePlan> plan = planner.plan(g, stops(1, 2), TravelMode.TIME,
+                TransportMode.BIKE, Map.of());
+
+        assertThat(plan).isPresent();
+        assertThat(plan.get().steps()).extracting(RouteStep::mode).containsExactly(LegMode.WALK);
+        assertThat(plan.get().timeSeconds()).isEqualTo(100);
+        assertThat(planner.weightOf(elevator, TravelMode.TIME, TransportMode.BIKE,
+                LegMode.BIKE, LegMode.WALK, Map.of())).isEqualTo(160.0);
+        assertThat(planner.weightOf(elevator, TravelMode.TIME, TransportMode.BIKE,
+                LegMode.WALK, LegMode.WALK, Map.of())).isEqualTo(160.0);
     }
 
     /**
@@ -169,6 +197,8 @@ class RoutePlannerTest {
                         edge(21, 2, 3, 100, 100, true),
                         edge(22, 1, 4, 100, 100, true),
                         edge(23, 4, 3, 100, 40, false)));
+        RouteEdge stair = g.edgesFrom(4).stream()
+                .filter(edge -> edge.edgeId() == 23L).findFirst().orElseThrow();
 
         Optional<RoutePlan> plan = planner.plan(g, stops(1, 3), TravelMode.TIME,
                 TransportMode.MIXED, Map.of());
@@ -176,30 +206,26 @@ class RoutePlannerTest {
         assertThat(plan).isPresent();
         assertThat(plan.get().steps()).extracting(RouteStep::mode)
                 .containsOnly(LegMode.BIKE);
-        assertThat(planner.weightOf(g.edgesFrom(4).stream()
-                .filter(edge -> edge.edgeId() == 23L).findFirst().orElseThrow(),
-                TravelMode.TIME, LegMode.BIKE, LegMode.WALK, Map.of())).isEqualTo(100.0);
-        assertThat(planner.weightOf(g.edgesFrom(4).stream()
-                .filter(edge -> edge.edgeId() == 23L).findFirst().orElseThrow(),
-                TravelMode.TIME, LegMode.WALK, LegMode.WALK, Map.of())).isEqualTo(40.0);
+        assertThat(planner.weightOf(stair, TravelMode.TIME, TransportMode.MIXED,
+                LegMode.BIKE, LegMode.WALK, Map.of())).isEqualTo(100.0);
+        assertThat(planner.weightOf(stair, TravelMode.TIME, TransportMode.MIXED,
+                LegMode.WALK, LegMode.WALK, Map.of())).isEqualTo(40.0);
     }
 
     @Test
-    void 最短距离_骑行仍然要求全程可骑行() {
+    void 最短距离_骑行按路面分段而不判不可达() {
         RouteGraph g = RouteGraph.of(Map.of(1L, "A", 2L, "B", 3L, "C"),
                 List.of(edge(30, 1, 2, 100, 100, true),
                         edge(31, 2, 3, 10, 600, false),
-                        edge(32, 1, 3, 300, 300, false)));
+                        edge(32, 1, 3, 300, 300, true)));
 
-        // 10 米那段不可骑行，骑行视角下走不通
-        assertThat(planner.plan(g, stops(1, 3), TravelMode.DISTANCE, TransportMode.BIKE, Map.of()))
-                .isEmpty();
-        // 允许混用时可以走到不可骑行段上，距离权重下它只影响通行与标注
-        Optional<RoutePlan> mixed = planner.plan(g, stops(1, 3), TravelMode.DISTANCE,
-                TransportMode.MIXED, Map.of());
-        assertThat(mixed).isPresent();
-        assertThat(mixed.get().edges()).extracting(RouteEdge::edgeId).containsExactly(30L, 31L);
-        assertThat(mixed.get().steps()).extracting(RouteStep::mode)
-                .containsExactly(LegMode.WALK, LegMode.WALK);
+        // 不可骑行的那段只是下车推行，距离口径下仍然选 110 米的路
+        Optional<RoutePlan> plan = planner.plan(g, stops(1, 3), TravelMode.DISTANCE,
+                TransportMode.BIKE, Map.of());
+
+        assertThat(plan).isPresent();
+        assertThat(plan.get().edges()).extracting(RouteEdge::edgeId).containsExactly(30L, 31L);
+        assertThat(plan.get().steps()).extracting(RouteStep::mode)
+                .containsExactly(LegMode.BIKE, LegMode.WALK);
     }
 }

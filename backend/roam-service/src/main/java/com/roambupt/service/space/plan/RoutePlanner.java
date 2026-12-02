@@ -22,8 +22,9 @@ public interface RoutePlanner {
 
     /**
      * 一条边从 currentMode 切到 nextMode 时的权重。
-     * DISTANCE 口径下只算距离，交通方式只影响能否通行；TIME / MIXED 下按时间并计换乘惩罚。
+     * DISTANCE 口径下只算距离；TIME / MIXED 下按时间，骑行按 0.5 倍，
+     * BIKE 遇到不可骑行边按「下车推行」计价，MIXED 的骑行→步行另计换乘惩罚。
      */
-    double weightOf(RouteEdge edge, TravelMode mode, LegMode currentMode, LegMode nextMode,
-                    Map<Long, Double> edgeFactors);
+    double weightOf(RouteEdge edge, TravelMode mode, TransportMode transportMode,
+                    LegMode currentMode, LegMode nextMode, Map<Long, Double> edgeFactors);
 }

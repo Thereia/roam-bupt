@@ -192,9 +192,9 @@
 - `mode`：代价口径 `DISTANCE \| TIME \| MIXED`，缺省 `MIXED`（时间 × 拥挤度）。
 - `travelMode`：交通方式 `WALK \| BIKE \| MIXED`，**缺省 `MIXED`**：
   - `WALK` 只走步行、忽略 `bike_allowed`；
-  - `BIKE` 要求全程可骑行，遇到不可骑行的边整条路线不可达；
+  - `BIKE` 能骑就骑；楼梯/电梯等不可骑行边**下车推行**（不打折 + 60 秒推行惩罚），该段 `travelMode` 标 `WALK`，不判不可达；
   - `MIXED` 允许途中从骑行切到步行，由算法按代价选（换乘计 60 秒惩罚）。
-- 非法 `mode` / `travelMode` → `4001`；两点不连通（含骑行视角不可达）→ `404`。
+- 非法 `mode` / `travelMode` → `4001`；两点不连通 → `404`。
 
 ```json
 // POST /nav/route

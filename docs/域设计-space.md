@@ -67,6 +67,8 @@ public interface RoutePlanner {
 
 - `route_node`：`node_id, name, type, x_ratio, y_ratio, building_id, floor, poi_category, enabled`
 - `route_edge`：`edge_id, from_node_id, to_node_id, distance_meters, time_seconds, edge_type, bike_allowed, congestion_factor, enabled`
+- `bike_allowed` 由 Liquibase `014_route_bike_allowed.xml` 按**路面属性**重设：`ROAD=1`，`STAIR`/`ELEVATOR=0`。
+  原始标注只给长路段打了可骑，几米长的地点↔路口连接边是 0，会把骑行网络切碎，属于数据缺陷。
 - 静态数据由 CSV 灌入（`docs/数据导出说明.md`），**不建 route 表**，路线每次现算。
 - 导入后实测：372 节点 / 446 边，145 个 DESTINATION 全部能对上 `topic`；有 **1 个孤立 INTERSECTION**（无任何边），寻路时自然用不到，暂不处理。
 - Redis：每分钟一个 Hash 桶 `roam:traffic:{yyyyMMddHHmm}`，边 id 作 field，整桶 TTL = 窗口 + 1 分钟；
@@ -99,31 +101,33 @@ factor = 1 + K * u / (1 - u)                      // 排队论 M/M/1 形态，K 
 
 **每条边允许的走法**：
 
-- 步行永远允许；
-- 只有 `route_edge.bike_allowed = 1` 时才额外允许骑行；
-- `WALK` 偏好只保留步行，`BIKE` 偏好只保留骑行（不可骑行 = 这条边走不通），`MIXED` 两种都保留。
+- 步行永远允许；`route_edge.bike_allowed = 1` 的边才允许骑行；
+- `WALK`：只保留步行；
+- `BIKE`：走法由路面唯一确定——可骑行边骑，不可骑行边（楼梯/电梯/室内连接）**下车推行**，仍然可达；
+- `MIXED`：可骑行边两种走法都保留，由代价选；不可骑行边只能步行。
 
 **代价**（`factor` = 动态拥挤系数，缺失按 1.0）：
 
 ```
-DISTANCE 口径：边权 = distance_meters
-TIME / MIXED 口径：边权 = time_seconds × edge.congestion_factor × factor
-                    骑行再 × BIKE_TIME_FACTOR = 0.5
-                    若上一步是 BIKE、这一步是 WALK，再 + 60 秒换乘惩罚
+DISTANCE 口径：边权 = distance_meters（交通方式只决定分段标注）
+
+TIME / MIXED 口径：基础时间 = time_seconds × edge.congestion_factor × factor
+  MIXED：骑行 × BIKE_TIME_FACTOR(0.5)；若上一步是 BIKE、这一步是 WALK，再 + 60 秒换乘惩罚
+  BIKE ：可骑行边 × 0.5；不可骑行边按步行时间（不打折）再 + DISMOUNT_PENALTY_SECONDS(60) 推行惩罚
 ```
 
-`DISTANCE` 口径下的取舍：交通方式只影响「能否通行」和分段标注，**不改权重公式**（距离就是距离，不把 60 秒惩罚折算成米）。
+`DISTANCE` 口径下的取舍：交通方式只决定走法与分段标注，**不改权重公式**（距离就是距离，不把秒数惩罚折算成米）。
 代价是「最短 + 骑行」可能比「最短 + 混合」更绕远；要按时间比较就应改用 `TIME`，口径由调用方选。
 
-**换乘惩罚**只惩罚「骑行 → 步行」这一个方向（`BIKE_TO_WALK_SWITCH_PENALTY_SECONDS = 60`），
-用来避免为了省一点时间反复上下车；步行起步或步行 → 骑行不额外加价。
+**两种惩罚不是一回事**：`MIXED` 的 60 秒是「骑→走」换乘事件的一次性惩罚，避免反复上下车；
+`BIKE` 的 60 秒是**每段不可骑行边**的推行成本（不打 0.5 折 + 固定惩罚），所以能骑就骑，只在楼梯/电梯处下车。
+两者都只影响寻路权重，不计入 `RoutePlan.timeSeconds`。
 
 **分段标注**。`RouteSegmentVO.travelMode` 写这一段实际采用的 `WALK` / `BIKE`；`RoutePlan.timeSeconds` 按实际走法折算
-（骑行按 0.5 倍），不含换乘惩罚——惩罚是算法里的劝退项，不是真的等待时间。
+（骑行按 0.5 倍）。`BIKE` 下被标成 `WALK` 的段就是「下车推行」段，前端据此显示「推行」。
 
-**不可骑行的失败语义**。`travelMode=BIKE` 时遇到不可骑行的边不做静默降级：该段不可达 → 整个方案为空 →
-接口返回与「起终点不连通」相同的 `404`（`RouteController` 统一口径），前端提示规划失败。
-选 `MIXED` 或 `WALK` 才允许走这些边。
+**失败语义**。`travelMode=BIKE` 不再因不可骑行边失败：所有边都有走法（骑或推行），只有真正不连通 / 地点缺少
+`node_id` 才会返回 `404` / `4001`。
 
 ## 5. 协调
 
@@ -154,7 +158,7 @@ TIME / MIXED 口径：边权 = time_seconds × edge.congestion_factor × factor
 | 场景 | 返回 |
 |---|---|
 | 起点或终点缺少 `node_id` | `4001`「该地点暂不支持路线」 |
-| 起终点不连通（含 `travelMode=BIKE` 时不可全程骑行） | `404`「两点之间没有可走的路」 |
+| 起终点不连通（与交通方式无关） | `404`「两点之间没有可走的路」 |
 | `stops` 为空或超过 6 个 | `4001` |
 | `mode` 不在枚举内 | `4001` |
 | `travelMode` 不在枚举内 | `4001`「travelMode 只能是 WALK / BIKE / MIXED」 |
@@ -192,6 +196,6 @@ TIME / MIXED 口径：边权 = time_seconds × edge.congestion_factor × factor
 
 | 接缝 | 用例 |
 |---|---|
-| `RoutePlanner`（纯函数） | 已知小图最短路、绕行方案、权重切换后结果变化、禁边后走次优；骑行半价、BIKE 遇不可骑行边不可达、MIXED 中途换乘、换乘惩罚 |
+| `RoutePlanner`（纯函数） | 已知小图最短路、绕行方案、权重切换后结果变化、禁边后走次优；骑行半价、同一段骑行快于步行、BIKE 遇电梯下车推行仍可达且标 WALK、MIXED 换乘与换乘惩罚 |
 | `RouteTrafficRecorder` | 记录后权重上升、超过窗口后回落 |
 | HTTP | `路线_正常_返回分段`、`路线_不连通_404`、`地点无节点_4001`、`帖子路线_按排序串联`；`travelMode` 的 WALK/BIKE/MIXED 与缺省取值 |

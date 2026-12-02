@@ -98,6 +98,8 @@ function displaySegments(plan) {
         label: `${segment.fromName} → ${segment.toName}`,
         distanceMeters: segment.distanceMeters,
         congestion: segment.congestion,
+        // 骑行模式里标成 WALK 的段，是楼梯/电梯处下车推行
+        dismount: travelMode.value === 'BIKE' && segment.travelMode === 'WALK',
       })
     }
   }
@@ -365,6 +367,7 @@ onMounted(async () => {
             <div v-for="(segment, i) in displaySegments(plan)" :key="i" class="plan-segment">
               <span class="dot" :style="{ background: segment.junction ? '#b9b2a4' : congestionColor(segment.congestion) }"></span>
               <span>{{ segment.label }}</span>
+              <span v-if="segment.dismount" class="muted-text">推行</span>
               <span class="muted-text">{{ segment.distanceMeters }}m</span>
             </div>
           </div>

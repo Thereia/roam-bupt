@@ -18,6 +18,9 @@ import java.util.Set;
  * <p>状态是 {@link TravelState}（节点 + 走法），不是单纯的节点：同一条边的步行与骑行
  * 是两个不同状态，所以「骑到路口再改步行」可以被单独定价。</p>
  *
+ * <p>三种交通方式：WALK 只步行；BIKE 能骑就骑、遇到楼梯/电梯下车推行（不判不可达）；
+ * MIXED 两种方式都允许，由代价决定，骑行转步行付一次换乘惩罚。</p>
+ *
  * <p>多方案做法：先求最优；再逐条禁用最优路径上的边重算，去重后取前 limit 条。
  * 不做 k 短路算法——这个规模下禁边重算足够，且更容易解释。</p>
  */
@@ -27,7 +30,9 @@ public class DijkstraRoutePlanner implements RoutePlanner {
     private static final double DEFAULT_FACTOR = 1.0;
     /** 骑行按步行耗时的一半计。 */
     private static final double BIKE_TIME_FACTOR = 0.5;
-    /** 骑行换步行的一次性惩罚：避免为省时间反复上下车。 */
+    /** 骑行中遇到不可骑行的边：不打折 + 一次固定惩罚，相当于「下车推行」。 */
+    private static final int DISMOUNT_PENALTY_SECONDS = 60;
+    /** 混合模式里骑行换步行的一次性惩罚：避免为省时间反复上下车。 */
     private static final int BIKE_TO_WALK_SWITCH_PENALTY_SECONDS = 60;
 
     @Override
@@ -67,22 +72,26 @@ public class DijkstraRoutePlanner implements RoutePlanner {
             });
         }
 
-        plans.sort(Comparator.comparingDouble(p -> totalWeight(p, mode, edgeFactors)));
+        plans.sort(Comparator.comparingDouble(p -> totalWeight(p, mode, transportMode, edgeFactors)));
         return plans.size() > limit ? plans.subList(0, limit) : plans;
     }
 
     @Override
-    public double weightOf(RouteEdge edge, TravelMode mode, LegMode currentMode, LegMode nextMode,
-                           Map<Long, Double> edgeFactors) {
+    public double weightOf(RouteEdge edge, TravelMode mode, TransportMode transportMode,
+                           LegMode currentMode, LegMode nextMode, Map<Long, Double> edgeFactors) {
         if (mode == TravelMode.DISTANCE) {
-            // 距离口径下交通方式只决定能否通行与分段标注，不改变权重公式。
+            // 距离口径下交通方式只决定分段标注，不改变权重公式。
             return edge.distanceMeters();
         }
         double factor = edgeFactors.getOrDefault(edge.edgeId(), DEFAULT_FACTOR);
-        double cost = edge.timeSeconds() * edge.congestionFactor() * factor;
-        if (nextMode == LegMode.BIKE) {
-            cost *= BIKE_TIME_FACTOR;
+        double time = edge.timeSeconds() * edge.congestionFactor() * factor;
+
+        if (transportMode == TransportMode.BIKE) {
+            // 骑行模式下走法由路面决定：能骑就骑，不能骑就推行（不打折 + 固定惩罚）。
+            return nextMode == LegMode.BIKE ? time * BIKE_TIME_FACTOR : time + DISMOUNT_PENALTY_SECONDS;
         }
+
+        double cost = nextMode == LegMode.BIKE ? time * BIKE_TIME_FACTOR : time;
         if (currentMode == LegMode.BIKE && nextMode == LegMode.WALK) {
             cost += BIKE_TO_WALK_SWITCH_PENALTY_SECONDS;
         }
@@ -148,7 +157,8 @@ public class DijkstraRoutePlanner implements RoutePlanner {
                 }
                 long next = edge.from() == state.nodeId() ? edge.to() : edge.from();
                 for (LegMode nextMode : nextModes(transportMode, edge)) {
-                    double candidate = head.cost() + weightOf(edge, mode, state.mode(), nextMode, edgeFactors);
+                    double candidate = head.cost()
+                            + weightOf(edge, mode, transportMode, state.mode(), nextMode, edgeFactors);
                     TravelState nextState = new TravelState(next, nextMode);
                     Double known = dist.get(nextState);
                     if (known == null || candidate < known) {
@@ -190,13 +200,14 @@ public class DijkstraRoutePlanner implements RoutePlanner {
     }
 
     /**
-     * 这条边允许的走法：步行永远允许；只有 bike_allowed 才额外允许骑行。
-     * WALK / BIKE 偏好下只保留对应的一种，所以骑行偏好遇到不可骑行的边就是走不通。
+     * 这条边允许的走法。步行永远允许；只有 bike_allowed 才是骑行边。
+     * BIKE 偏好下走法由路面强制：骑行边骑车，不可骑行边下车推行（仍然可达）；
+     * WALK / MIXED 下不可骑行边只能步行。
      */
     private List<LegMode> nextModes(TransportMode transportMode, RouteEdge edge) {
         return switch (transportMode) {
             case WALK -> List.of(LegMode.WALK);
-            case BIKE -> edge.bikeAllowed() ? List.of(LegMode.BIKE) : List.of();
+            case BIKE -> edge.bikeAllowed() ? List.of(LegMode.BIKE) : List.of(LegMode.WALK);
             case MIXED -> edge.bikeAllowed()
                     ? List.of(LegMode.WALK, LegMode.BIKE)
                     : List.of(LegMode.WALK);
@@ -216,11 +227,12 @@ public class DijkstraRoutePlanner implements RoutePlanner {
         return new RoutePlan(List.copyOf(steps), distance, (int) Math.round(time), maxCongestion);
     }
 
-    private double totalWeight(RoutePlan plan, TravelMode mode, Map<Long, Double> edgeFactors) {
+    private double totalWeight(RoutePlan plan, TravelMode mode, TransportMode transportMode,
+                               Map<Long, Double> edgeFactors) {
         double total = 0;
         LegMode previousMode = plan.steps().isEmpty() ? LegMode.WALK : plan.steps().get(0).mode();
         for (RouteStep step : plan.steps()) {
-            total += weightOf(step.edge(), mode, previousMode, step.mode(), edgeFactors);
+            total += weightOf(step.edge(), mode, transportMode, previousMode, step.mode(), edgeFactors);
             previousMode = step.mode();
         }
         return total;

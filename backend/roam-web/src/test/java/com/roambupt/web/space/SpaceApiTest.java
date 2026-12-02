@@ -228,28 +228,32 @@ class SpaceApiTest {
     }
 
     @Test
-    void 交通方式_骑行且全程可骑行时每段都标骑行() throws Exception {
-        mockMvc.perform(post("/api/v1/nav/route")
+    void 交通方式_骑行时可骑行段标骑行() throws Exception {
+        String response = mockMvc.perform(post("/api/v1/nav/route")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(bodyWithTravelMode("BIKE", BIKE_START, BIKE_END)))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.data.segments[*].travelMode")
-                        .value(org.hamcrest.Matchers.everyItem(org.hamcrest.Matchers.is("BIKE"))))
+                .andExpect(jsonPath("$.data.totalTimeSeconds").value(org.hamcrest.Matchers.greaterThan(0)))
+                .andReturn().getResponse().getContentAsString();
+        java.util.Set<String> modes = new java.util.HashSet<>();
+        objectMapper.readTree(response).at("/data/segments")
+                .forEach(segment -> modes.add(segment.at("/travelMode").asText()));
+        org.assertj.core.api.Assertions.assertThat(modes).contains("BIKE");
+    }
+
+    @Test
+    void 交通方式_骑行经过不可骑行段仍然可达() throws Exception {
+        // 教三楼的出边原本不可骑行；现在下车推行即可通过，不再整条判不可达
+        mockMvc.perform(post("/api/v1/nav/route")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(bodyWithTravelMode("BIKE", TEACHING, CANTEEN)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.segments.length()").value(org.hamcrest.Matchers.greaterThan(0)))
                 .andExpect(jsonPath("$.data.totalTimeSeconds").value(org.hamcrest.Matchers.greaterThan(0)));
     }
 
     @Test
-    void 交通方式_骑行遇到不可骑行的路返回不可达() throws Exception {
-        // 教三楼的出边全是不可骑行，骑行视角下这条路走不通，不能静默退回步行
-        mockMvc.perform(post("/api/v1/nav/route")
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content(bodyWithTravelMode("BIKE", TEACHING, CANTEEN)))
-                .andExpect(status().isNotFound())
-                .andExpect(jsonPath("$.code").value(404));
-    }
-
-    @Test
-    void 交通方式_混合时允许中途换方式() throws Exception {
+    void 交通方式_混合时会出现骑行段() throws Exception {
         String response = mockMvc.perform(post("/api/v1/nav/route")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(bodyWithTravelMode("MIXED", TEACHING, CANTEEN)))
@@ -258,8 +262,7 @@ class SpaceApiTest {
         java.util.Set<String> modes = new java.util.HashSet<>();
         objectMapper.readTree(response).at("/data/segments")
                 .forEach(segment -> modes.add(segment.at("/travelMode").asText()));
-        org.assertj.core.api.Assertions.assertThat(modes)
-                .contains("WALK", "BIKE");
+        org.assertj.core.api.Assertions.assertThat(modes).contains("BIKE");
     }
 
     @Test
@@ -278,5 +281,10 @@ class SpaceApiTest {
                 .andReturn().getResponse().getContentAsString();
         org.assertj.core.api.Assertions.assertThat(objectMapper.readTree(withDefault).at("/data"))
                 .isEqualTo(objectMapper.readTree(withMixed).at("/data"));
+        // 缺省走的就是混合：结果里会出现骑行段
+        java.util.Set<String> modes = new java.util.HashSet<>();
+        objectMapper.readTree(withDefault).at("/data/segments")
+                .forEach(segment -> modes.add(segment.at("/travelMode").asText()));
+        org.assertj.core.api.Assertions.assertThat(modes).contains("BIKE");
     }
 }

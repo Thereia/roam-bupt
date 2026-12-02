@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog
+        xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+        xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+        xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
+        http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-4.20.xsd">
+
+    <!--
+        原标注只给「长路段」打了 bike_allowed=1，几米长的地点↔路口连接边大多是 0，
+        导致骑行网络被连接边切碎：任何路线都必然包含不可骑行边。
+        这里按路面属性重设——马路可骑，楼梯/电梯不可骑。
+    -->
+    <changeSet id="014-route-bike-allowed-by-surface" author="roam">
+        <comment>按路面属性重设 bike_allowed：ROAD=1，STAIR/ELEVATOR=0，修复骑行网络被短连接边切碎的数据缺陷</comment>
+        <sql>
+            UPDATE route_edge
+            SET bike_allowed = CASE WHEN edge_type = 'ROAD' THEN 1 ELSE 0 END
+            WHERE (edge_type = 'ROAD' AND bike_allowed &lt;&gt; 1)
+               OR (edge_type &lt;&gt; 'ROAD' AND bike_allowed &lt;&gt; 0);
+        </sql>
+        <rollback>
+            <sql>-- 原始 bike_allowed 标注未保留，无法自动还原</sql>
+        </rollback>
+    </changeSet>
+</databaseChangeLog>
