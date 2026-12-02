@@ -17,6 +17,13 @@ public interface RoutePlanner {
     Optional<RoutePlan> plan(RouteGraph graph, List<RouteStop> stops, TravelMode mode,
                              TransportMode transportMode, Map<Long, Double> edgeFactors);
 
+    /**
+     * 多目的地顺序优化：固定起点 {@code stops[0]}，用状态压缩 DP 重排其余关键点。
+     * 两两最短路只求一次并复用；任意一对不可达即返回 empty（不返回部分路线）。
+     */
+    Optional<OptimizedRoute> planOptimized(RouteGraph graph, List<RouteStop> stops, TravelMode mode,
+                                           TransportMode transportMode, Map<Long, Double> edgeFactors);
+
     List<RoutePlan> alternatives(RouteGraph graph, List<RouteStop> stops, TravelMode mode,
                                  TransportMode transportMode, Map<Long, Double> edgeFactors, int limit);
 

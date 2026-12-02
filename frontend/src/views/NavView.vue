@@ -32,6 +32,13 @@ const TRAVEL_MODES = [
 ]
 const travelMode = ref('MIXED')
 
+// 访问顺序：GIVEN 严格按用户给的顺序走；OPTIMIZED 由后端按最短路重排（起点不变）
+const ORDERS = [
+  { key: 'GIVEN', label: '按顺序走' },
+  { key: 'OPTIMIZED', label: '帮我排最优' },
+]
+const order = ref('GIVEN')
+
 // 多目的地：至少 2 个点，可插入途经点（最多 9 个）
 const stops = ref([emptyStop(), emptyStop()])
 const suggestionIndex = ref(-1)
@@ -111,6 +118,15 @@ function congestionColor(value) {
   if (value >= 3) return '#b4453a'
   if (value >= 1.5) return '#b8862b'
   return '#4a7c59'
+}
+
+// 重排后显示最终访问顺序；GIVEN 时后端也给同样字段，但用户给的顺序没必要重复展示
+function orderedLabel(plan) {
+  const ids = plan?.orderedTopicIds ?? []
+  if (!ids.length) return ''
+  return ids
+    .map((id) => filled.value.find((place) => place.id === id)?.name ?? `#${id}`)
+    .join(' → ')
 }
 
 async function load() {
@@ -242,7 +258,12 @@ async function plan() {
   planning.value = true
   planError.value = ''
   try {
-    plans.value = await planRoutes(filled.value.map((place) => place.id), mode.value, travelMode.value)
+    plans.value = await planRoutes(
+      filled.value.map((place) => place.id),
+      mode.value,
+      travelMode.value,
+      order.value,
+    )
     selected.value = 0
   } catch (err) {
     planError.value = err.message || '规划失败'
@@ -323,6 +344,9 @@ onMounted(async () => {
           <select v-model="travelMode" class="mode-select" aria-label="交通方式">
             <option v-for="item in TRAVEL_MODES" :key="item.key" :value="item.key">{{ item.label }}</option>
           </select>
+          <select v-model="order" class="mode-select" aria-label="访问顺序">
+            <option v-for="item in ORDERS" :key="item.key" :value="item.key">{{ item.label }}</option>
+          </select>
           <button type="button" class="btn primary" :disabled="!canPlan || planning" @click="plan">
             {{ planning ? '规划中…' : '规划路线' }}
           </button>
@@ -363,6 +387,9 @@ onMounted(async () => {
             <b>方案 {{ index + 1 }}</b>
             <span class="muted-text">{{ plan.totalDistanceMeters }} 米 · 约 {{ Math.round(plan.totalTimeSeconds / 60) }} 分钟</span>
           </div>
+          <p v-if="order === 'OPTIMIZED' && orderedLabel(plan)" class="muted-text plan-order">
+            实际顺序：{{ orderedLabel(plan) }}
+          </p>
           <div class="plan-segments">
             <div v-for="(segment, i) in displaySegments(plan)" :key="i" class="plan-segment">
               <span class="dot" :style="{ background: segment.junction ? '#b9b2a4' : congestionColor(segment.congestion) }"></span>
@@ -401,6 +428,11 @@ onMounted(async () => {
 
 .pick {
   position: relative;
+}
+
+.plan-order {
+  margin: 2px 0 0;
+  font-size: var(--fs-sm);
 }
 
 .stop-remove {

@@ -35,10 +35,23 @@ public class DijkstraRoutePlanner implements RoutePlanner {
     /** 混合模式里骑行换步行的一次性惩罚：避免为省时间反复上下车。 */
     private static final int BIKE_TO_WALK_SWITCH_PENALTY_SECONDS = 60;
 
+    private final StopOrderOptimizer stopOrderOptimizer = new StopOrderOptimizer();
+
     @Override
     public Optional<RoutePlan> plan(RouteGraph graph, List<RouteStop> stops, TravelMode mode,
                                     TransportMode transportMode, Map<Long, Double> edgeFactors) {
         return planAvoiding(graph, stops, mode, transportMode, edgeFactors, Set.of());
+    }
+
+    @Override
+    public Optional<OptimizedRoute> planOptimized(RouteGraph graph, List<RouteStop> stops,
+                                                  TravelMode mode, TransportMode transportMode,
+                                                  Map<Long, Double> edgeFactors) {
+        return stopOrderOptimizer
+                .optimize(stops, (from, to) -> shortestLeg(graph, from, to, mode, transportMode,
+                        edgeFactors))
+                .map(optimized -> new OptimizedRoute(
+                        summarize(optimized.steps(), edgeFactors), optimized.order()));
     }
 
     @Override
@@ -181,7 +194,7 @@ public class DijkstraRoutePlanner implements RoutePlanner {
             if (edge == null) {
                 return Optional.empty();
             }
-            path.add(new RouteStep(edge, cursor.mode()));
+            path.add(stepOf(edge, cursor.mode()));
             cursor = previous.get(cursor);
         }
         if (cursor.nodeId() != from) {
@@ -200,6 +213,19 @@ public class DijkstraRoutePlanner implements RoutePlanner {
     }
 
     /**
+     * 两个关键点之间的一段最短路（含代价），是顺序优化里「两两最短路缓存」的取值入口。
+     * 代价按整段的走法序列重算，与 Dijkstra 的距离一致（首段的 currentMode 取第一步的走法）。
+     */
+    private Optional<StopOrderOptimizer.Leg> shortestLeg(RouteGraph graph, long from, long to,
+                                                         TravelMode mode,
+                                                         TransportMode transportMode,
+                                                         Map<Long, Double> edgeFactors) {
+        return shortestPath(graph, from, to, mode, transportMode, edgeFactors, Set.of())
+                .map(steps -> new StopOrderOptimizer.Leg(
+                        steps, totalWeight(steps, mode, transportMode, edgeFactors)));
+    }
+
+    /**
      * 这条边允许的走法。步行永远允许；只有 bike_allowed 才是骑行边。
      * BIKE 偏好下走法由路面强制：骑行边骑车，不可骑行边下车推行（仍然可达）；
      * WALK / MIXED 下不可骑行边只能步行。
@@ -214,24 +240,41 @@ public class DijkstraRoutePlanner implements RoutePlanner {
         };
     }
 
+    /**
+     * 一步的实际耗时：骑行按 0.5 倍，其余（步行 / 推行）原值。四舍五入后落进 {@link RouteStep}，
+     * 分段与总耗时都从这里加总，避免两处各算一次。
+     */
+    private RouteStep stepOf(RouteEdge edge, LegMode mode) {
+        int time = mode == LegMode.BIKE
+                ? (int) Math.round(edge.timeSeconds() * BIKE_TIME_FACTOR)
+                : edge.timeSeconds();
+        return new RouteStep(edge, mode, time);
+    }
+
     private RoutePlan summarize(List<RouteStep> steps, Map<Long, Double> edgeFactors) {
         int distance = 0;
-        double time = 0;
+        int time = 0;
         double maxCongestion = DEFAULT_FACTOR;
         for (RouteStep step : steps) {
             RouteEdge edge = step.edge();
             distance += edge.distanceMeters();
-            time += step.mode() == LegMode.BIKE ? edge.timeSeconds() * BIKE_TIME_FACTOR : edge.timeSeconds();
+            time += step.timeSeconds();
             maxCongestion = Math.max(maxCongestion, edgeFactors.getOrDefault(edge.edgeId(), DEFAULT_FACTOR));
         }
-        return new RoutePlan(List.copyOf(steps), distance, (int) Math.round(time), maxCongestion);
+        return new RoutePlan(List.copyOf(steps), distance, time, maxCongestion);
     }
 
     private double totalWeight(RoutePlan plan, TravelMode mode, TransportMode transportMode,
                                Map<Long, Double> edgeFactors) {
+        return totalWeight(plan.steps(), mode, transportMode, edgeFactors);
+    }
+
+    /** 按整段的走法序列累加权重；首步不额外计换乘惩罚（与 Dijkstra 的段内代价一致）。 */
+    private double totalWeight(List<RouteStep> steps, TravelMode mode, TransportMode transportMode,
+                               Map<Long, Double> edgeFactors) {
         double total = 0;
-        LegMode previousMode = plan.steps().isEmpty() ? LegMode.WALK : plan.steps().get(0).mode();
-        for (RouteStep step : plan.steps()) {
+        LegMode previousMode = steps.isEmpty() ? LegMode.WALK : steps.get(0).mode();
+        for (RouteStep step : steps) {
             total += weightOf(step.edge(), mode, transportMode, previousMode, step.mode(), edgeFactors);
             previousMode = step.mode();
         }

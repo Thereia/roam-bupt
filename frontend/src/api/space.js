@@ -4,11 +4,12 @@ export function getMap() {
   return http.get('/nav/map')
 }
 
-export function planRoutes(stops, mode = 'MIXED', travelMode = 'MIXED') {
+export function planRoutes(stops, mode = 'MIXED', travelMode = 'MIXED', order = 'GIVEN') {
   return http.post('/nav/routes', {
     stops: stops.map((topicId) => ({ topicId })),
     mode,
     travelMode,
+    order,
   })
 }
 

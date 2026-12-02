@@ -184,7 +184,7 @@
 
 | 方法 | 路径 | 鉴权 | 说明 |
 |---|---|---|---|
-| POST | `/nav/route` | — | 体 `{stops:[{topicId}], mode, travelMode}` → 单条方案 |
+| POST | `/nav/route` | — | 体 `{stops:[{topicId}], mode, travelMode, order}` → 单条方案 |
 | POST | `/nav/routes?limit=3` | — | 同体 → 最多 3 条方案 |
 | GET | `/nav/map` | — | 节点与边（只含 `enabled=1`），画底图用 |
 | GET | `/posts/{id}/route?mode=MIXED` | — | 帖子地点顺序 → 等价于 `/nav/routes` |
@@ -194,18 +194,24 @@
   - `WALK` 只走步行、忽略 `bike_allowed`；
   - `BIKE` 能骑就骑；楼梯/电梯等不可骑行边**下车推行**（不打折 + 60 秒推行惩罚），该段 `travelMode` 标 `WALK`，不判不可达；
   - `MIXED` 允许途中从骑行切到步行，由算法按代价选（换乘计 60 秒惩罚）。
-- 非法 `mode` / `travelMode` → `4001`；两点不连通 → `404`。
+- `order`：访问顺序 `GIVEN | OPTIMIZED`，**缺省 `GIVEN`**：
+  - `GIVEN` 严格按 `stops` 顺序逐段求最短路，与旧行为一致；
+  - `OPTIMIZED` 固定第一个地点为起点，其余关键点按最短路代价重排（状态压缩 DP）；
+    任意一对关键点不可达就整条 `404`，不返回部分路线。
+- 响应里的 `orderedTopicIds` 是最终访问顺序：`GIVEN` 时等于入参顺序，`OPTIMIZED` 时是重排后的 topicId 顺序。
+- 非法 `mode` / `travelMode` / `order` → `4001`；两点不连通 → `404`。
 
 ```json
 // POST /nav/route
-{ "stops": [{ "topicId": 79 }, { "topicId": 113 }], "mode": "MIXED", "travelMode": "MIXED" }
+{ "stops": [{ "topicId": 79 }, { "topicId": 113 }], "mode": "MIXED", "travelMode": "MIXED",
+  "order": "GIVEN" }
 
 // 响应 data
 { "segments": [
     { "fromName": "教三楼", "toName": "路口", "distanceMeters": 34, "timeSeconds": 27,
       "congestion": 1.0, "edgeType": "ROAD", "travelMode": "WALK" } ],
   "totalDistanceMeters": 479, "totalTimeSeconds": 222, "nodeIds": [11192, 11234],
-  "maxCongestion": 1.0 }
+  "maxCongestion": 1.0, "orderedTopicIds": [79, 113] }
 ```
 
 节点不存在/数据缺失不等于系统故障，不返回 `500`。

@@ -89,6 +89,18 @@ class SpaceApiTest {
                 "stops", stops, "mode", "MIXED", "travelMode", travelMode));
     }
 
+    private String bodyWithOrder(String order, long... topicIds) throws Exception {
+        return bodyWithOrder(order, "MIXED", topicIds);
+    }
+
+    private String bodyWithOrder(String order, String mode, long... topicIds) throws Exception {
+        List<Map<String, Object>> stops = java.util.Arrays.stream(topicIds)
+                .mapToObj(id -> Map.<String, Object>of("topicId", id))
+                .toList();
+        return objectMapper.writeValueAsString(Map.of(
+                "stops", stops, "mode", mode, "order", order));
+    }
+
     @Test
     void 底图_返回校园路网且不含室内节点() throws Exception {
         // 015 删掉室内子图后：232 个节点、278 条边，全部属于校园路网
@@ -243,6 +255,25 @@ class SpaceApiTest {
     }
 
     @Test
+    void 骑行_分段耗时之和等于总耗时() throws Exception {
+        String response = mockMvc.perform(post("/api/v1/nav/route")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(bodyWithTravelMode("BIKE", BIKE_START, BIKE_END)))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString();
+
+        var data = objectMapper.readTree(response).at("/data");
+        int total = data.get("totalTimeSeconds").asInt();
+        int[] segmentSum = {0};
+        data.get("segments").forEach(segment -> segmentSum[0] += segment.get("timeSeconds").asInt());
+
+        // 分段与总计同源（骑行 ×0.5 折进 RouteStep），差 1 秒以内只可能是取整
+        org.assertj.core.api.Assertions.assertThat(segmentSum[0]).isPositive();
+        org.assertj.core.api.Assertions.assertThat(Math.abs(segmentSum[0] - total))
+                .isLessThanOrEqualTo(1);
+    }
+
+    @Test
     void 交通方式_骑行经过不可骑行段仍然可达() throws Exception {
         // 教三楼的出边原本不可骑行；现在下车推行即可通过，不再整条判不可达
         mockMvc.perform(post("/api/v1/nav/route")
@@ -287,5 +318,66 @@ class SpaceApiTest {
         objectMapper.readTree(withDefault).at("/data/segments")
                 .forEach(segment -> modes.add(segment.at("/travelMode").asText()));
         org.assertj.core.api.Assertions.assertThat(modes).contains("BIKE");
+    }
+
+    @Test
+    void 访问顺序_GIVEN_与缺省一致_顺序等于入参() throws Exception {
+        String defaultResponse = mockMvc.perform(post("/api/v1/nav/route")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(body(TEACHING, CANTEEN)))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString();
+        String givenResponse = mockMvc.perform(post("/api/v1/nav/route")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(bodyWithOrder("GIVEN", TEACHING, CANTEEN)))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString();
+
+        var withDefault = objectMapper.readTree(defaultResponse).at("/data");
+        var withGiven = objectMapper.readTree(givenResponse).at("/data");
+        org.assertj.core.api.Assertions.assertThat(withGiven).isEqualTo(withDefault);
+
+        List<Long> ordered = new java.util.ArrayList<>();
+        withGiven.at("/orderedTopicIds").forEach(node -> ordered.add(node.asLong()));
+        org.assertj.core.api.Assertions.assertThat(ordered).containsExactly(TEACHING, CANTEEN);
+    }
+
+    @Test
+    void 访问顺序_OPTIMIZED_起点固定且总距离不劣于给定顺序() throws Exception {
+        long[] ids = {TEACHING, BIKE_START, CANTEEN};
+        String givenResponse = mockMvc.perform(post("/api/v1/nav/route")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(bodyWithOrder("GIVEN", "DISTANCE", ids)))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString();
+        String optimizedResponse = mockMvc.perform(post("/api/v1/nav/route")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(bodyWithOrder("OPTIMIZED", "DISTANCE", ids)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.segments.length()").value(org.hamcrest.Matchers.greaterThan(0)))
+                .andReturn().getResponse().getContentAsString();
+
+        var given = objectMapper.readTree(givenResponse).at("/data");
+        var optimized = objectMapper.readTree(optimizedResponse).at("/data");
+        List<Long> ordered = new java.util.ArrayList<>();
+        optimized.at("/orderedTopicIds").forEach(node -> ordered.add(node.asLong()));
+
+        // 起点固定：第一个 stop 永远是路线起点
+        org.assertj.core.api.Assertions.assertThat(ordered.get(0)).isEqualTo(TEACHING);
+        org.assertj.core.api.Assertions.assertThat(ordered)
+                .containsExactlyInAnyOrderElementsOf(
+                        java.util.Arrays.stream(ids).boxed().toList());
+        // 重排只在关键点两两最短路里取更优组合，总距离不可能比给定顺序更差
+        org.assertj.core.api.Assertions.assertThat(optimized.get("totalDistanceMeters").asInt())
+                .isLessThanOrEqualTo(given.get("totalDistanceMeters").asInt());
+    }
+
+    @Test
+    void 访问顺序_非法值_返回4001() throws Exception {
+        mockMvc.perform(post("/api/v1/nav/route")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(bodyWithOrder("SHUFFLE", TEACHING, CANTEEN)))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value(4001));
     }
 }

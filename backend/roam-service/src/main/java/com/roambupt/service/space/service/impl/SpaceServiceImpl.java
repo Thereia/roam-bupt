@@ -10,11 +10,13 @@ import com.roambupt.api.model.vo.MapVO;
 import com.roambupt.api.model.vo.RoutePlanVO;
 import com.roambupt.api.model.vo.RouteSegmentVO;
 import com.roambupt.service.space.graph.RouteGraphProvider;
+import com.roambupt.service.space.plan.OptimizedRoute;
 import com.roambupt.service.space.plan.RouteGraph;
 import com.roambupt.service.space.plan.RoutePlan;
 import com.roambupt.service.space.plan.RoutePlanner;
 import com.roambupt.service.space.plan.RouteStep;
 import com.roambupt.service.space.plan.RouteStop;
+import com.roambupt.service.space.plan.StopOrder;
 import com.roambupt.service.space.plan.TransportMode;
 import com.roambupt.service.space.plan.TravelMode;
 import com.roambupt.service.space.service.SpaceService;
@@ -94,9 +96,11 @@ public class SpaceServiceImpl implements SpaceService {
     private List<RoutePlanVO> doPlan(RouteQuery query, int limit) {
         TravelMode mode = parseMode(query.mode());
         TransportMode transportMode = parseTravelMode(query.travelMode());
+        StopOrder order = parseOrder(query.order());
         List<RouteStop> stops = resolveStops(query.stops());
+        List<Long> topicIds = query.stops().stream().map(RouteStopRequest::topicId).toList();
 
-        String cacheKey = mode + ":" + transportMode + ":" + limit + ":" + stops.stream()
+        String cacheKey = mode + ":" + transportMode + ":" + order + ":" + limit + ":" + stops.stream()
                 .map(stop -> String.valueOf(stop.nodeId()))
                 .reduce("", (a, b) -> a + "-" + b);
         CachedPlans cached = planCache.get(cacheKey);
@@ -111,14 +115,36 @@ public class SpaceServiceImpl implements SpaceService {
 
         Map<Long, Double> factors = trafficRecorder.factors(allEdgeIds(graph));
 
-        List<RoutePlan> plans = limit == 1
-                ? routePlanner.plan(graph, stops, mode, transportMode, factors).map(List::of).orElse(List.of())
-                : routePlanner.alternatives(graph, stops, mode, transportMode, factors, limit);
+        List<RoutePlan> plans;
+        List<Long> orderedTopicIds;
+        if (order == StopOrder.OPTIMIZED) {
+            Optional<OptimizedRoute> optimized = routePlanner.planOptimized(graph, stops, mode,
+                    transportMode, factors);
+            if (optimized.isEmpty()) {
+                return List.of();
+            }
+            List<Integer> permutation = optimized.get().order();
+            orderedTopicIds = applyOrder(topicIds, permutation);
+            stops = applyOrder(stops, permutation);
+            plans = limit == 1
+                    ? List.of(optimized.get().plan())
+                    : routePlanner.alternatives(graph, stops, mode, transportMode, factors, limit);
+        } else {
+            orderedTopicIds = topicIds;
+            plans = limit == 1
+                    ? routePlanner.plan(graph, stops, mode, transportMode, factors)
+                            .map(List::of).orElse(List.of())
+                    : routePlanner.alternatives(graph, stops, mode, transportMode, factors, limit);
+        }
         if (plans.isEmpty()) {
             return List.of();
         }
         trafficRecorder.record(plans.get(0).edges().stream().map(edge -> edge.edgeId()).toList());
-        List<RoutePlanVO> vos = plans.stream().map(plan -> toVO(plan, graph, stops, factors)).toList();
+        List<RouteStop> voStops = stops;
+        List<Long> voTopicIds = orderedTopicIds;
+        List<RoutePlanVO> vos = plans.stream()
+                .map(plan -> toVO(plan, graph, voStops, factors, voTopicIds))
+                .toList();
         if (planCache.size() > 500) {
             planCache.clear();
         }
@@ -158,6 +184,26 @@ public class SpaceServiceImpl implements SpaceService {
         }
     }
 
+    private StopOrder parseOrder(String order) {
+        if (StringUtils.isBlank(order)) {
+            return StopOrder.GIVEN;
+        }
+        try {
+            return StopOrder.valueOf(order.toUpperCase());
+        } catch (IllegalArgumentException e) {
+            throw new BusinessException(StatusEnum.PARAM_ERROR, "order 只能是 GIVEN / OPTIMIZED");
+        }
+    }
+
+    /** 按重排下标把原列表（stops / topicId）重新排序，0 号始终保持第一个。 */
+    private <T> List<T> applyOrder(List<T> values, List<Integer> order) {
+        List<T> ordered = new ArrayList<>(order.size());
+        for (int index : order) {
+            ordered.add(values.get(index));
+        }
+        return ordered;
+    }
+
     private List<RouteStop> resolveStops(List<RouteStopRequest> requested) {
         if (requested == null || requested.size() < 2) {
             throw new BusinessException(StatusEnum.PARAM_ERROR, "至少需要两个地点");
@@ -180,7 +226,7 @@ public class SpaceServiceImpl implements SpaceService {
     }
 
     private RoutePlanVO toVO(RoutePlan plan, RouteGraph graph, List<RouteStop> stops,
-                             Map<Long, Double> factors) {
+                             Map<Long, Double> factors, List<Long> orderedTopicIds) {
         List<RouteSegmentVO> segments = new ArrayList<>();
         List<Long> nodeIds = new ArrayList<>();
         long current = stops.get(0).nodeId();
@@ -191,13 +237,13 @@ public class SpaceServiceImpl implements SpaceService {
             segments.add(new RouteSegmentVO(
                     graph.names().getOrDefault(current, String.valueOf(current)),
                     graph.names().getOrDefault(next, String.valueOf(next)),
-                    edge.distanceMeters(), edge.timeSeconds(),
+                    edge.distanceMeters(), step.timeSeconds(),
                     factors.getOrDefault(edge.edgeId(), 1.0), edge.edgeType(),
                     step.mode().name()));
             nodeIds.add(next);
             current = next;
         }
         return new RoutePlanVO(segments, plan.distanceMeters(), plan.timeSeconds(),
-                nodeIds, plan.maxCongestion());
+                nodeIds, plan.maxCongestion(), orderedTopicIds);
     }
 }
