@@ -4,9 +4,7 @@ import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.roambupt.service.notify.mq.NotifyDispatcher;
 import com.roambupt.service.notify.mq.NotifyMessage;
 import com.roambupt.service.notify.repository.entity.NotificationDO;
-import com.roambupt.service.notify.repository.entity.NotifyOutboxDO;
 import com.roambupt.service.notify.repository.mapper.NotificationMapper;
-import com.roambupt.service.notify.repository.mapper.NotifyOutboxMapper;
 import com.roambupt.web.auth.FakeSessionStore;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -16,12 +14,11 @@ import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Primary;
 import org.springframework.transaction.annotation.Transactional;
 
-import java.util.List;
 import java.util.concurrent.atomic.AtomicLong;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-/** MQ 关闭时保持原同步写库行为：dispatcher 直接写 notification，不产生 outbox 行。 */
+/** MQ 关闭时保持原同步写库行为：dispatcher 直接写 notification，不发 MQ。 */
 @SpringBootTest(properties = {
         "roam.auth.login-limit-per-minute=1000",
         "roam.jwt.secret=test-secret-must-be-long-enough-32bytes",
@@ -50,11 +47,8 @@ class NotificationDirectModeTest {
     @Autowired
     private NotificationMapper notificationMapper;
 
-    @Autowired
-    private NotifyOutboxMapper outboxMapper;
-
     @Test
-    void 关闭MQ_dispatcher直接写通知且不写outbox() {
+    void 关闭MQ_dispatcher直接写通知() {
         long recipient = SEQ.addAndGet(4);
         long actor = recipient + 1;
         long sourceId = recipient + 2;
@@ -64,8 +58,5 @@ class NotificationDirectModeTest {
 
         assertThat(notificationMapper.selectCount(Wrappers.<NotificationDO>lambdaQuery()
                 .eq(NotificationDO::getUserId, recipient))).isEqualTo(1L);
-        List<NotifyOutboxDO> rows = outboxMapper.selectList(Wrappers.<NotifyOutboxDO>lambdaQuery()
-                .like(NotifyOutboxDO::getPayload, "\"recipientId\":" + recipient));
-        assertThat(rows).isEmpty();
     }
 }

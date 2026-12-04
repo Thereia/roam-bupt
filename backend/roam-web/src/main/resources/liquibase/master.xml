@@ -21,4 +21,5 @@
     <include file="liquibase/changelog/014_route_bike_allowed.xml"/>
     <include file="liquibase/changelog/015_drop_indoor_nodes.xml"/>
     <include file="liquibase/changelog/016_node_drop_indoor_columns.xml"/>
+    <include file="liquibase/changelog/017_drop_notify_outbox.xml"/>
 </databaseChangeLog>

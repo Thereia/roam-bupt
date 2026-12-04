@@ -1,34 +1,35 @@
 package com.roambupt.service.notify.mq;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.roambupt.service.notify.config.NotifyMqProperties;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import org.springframework.amqp.AmqpException;
 import org.springframework.amqp.core.Message;
 import org.springframework.amqp.core.MessageBuilder;
 import org.springframework.amqp.core.ReturnedMessage;
 import org.springframework.amqp.rabbit.connection.CorrelationData;
 import org.springframework.amqp.rabbit.core.RabbitTemplate;
-import org.springframework.transaction.support.TransactionSynchronization;
-import org.springframework.transaction.support.TransactionSynchronizationManager;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 
-/** 发布确认接 outbox：ack 标 SENT，nack/return/超时标失败。 */
+/** 发布确认：ack 计数，nack / 不可路由 / 超时未确认都安排本地重试，重试耗尽后丢弃并告警。 */
 class NotifyMqSenderConfirmTest {
 
     private final RabbitTemplate rabbitTemplate = mock(RabbitTemplate.class);
-    private final NotifyOutboxService outboxService = mock(NotifyOutboxService.class);
     private final NotifyMqProperties properties = new NotifyMqProperties();
+    private final SimpleMeterRegistry meterRegistry = new SimpleMeterRegistry();
+    private final NotifyRetryExecutors.Recorder retryExecutor = NotifyRetryExecutors.immediate();
     private final NotifyMqSender sender =
-            new NotifyMqSender(rabbitTemplate, outboxService, new ObjectMapper(), properties, new SimpleMeterRegistry());
+            new NotifyMqSender(rabbitTemplate, properties, meterRegistry, retryExecutor);
     private final NotifyMessage message = new NotifyMessage(
             2L, 3L, "COMMENT", "COMMENT", 9L, 7L, "评论了你的帖子");
 
@@ -38,71 +39,72 @@ class NotifyMqSenderConfirmTest {
     }
 
     @Test
-    void 确认ack_按outboxId标SENT() {
-        CorrelationData correlation = sendAndCaptureCorrelation(42L);
+    void 确认ack_计入acked() {
+        CorrelationData correlation = sendAndCaptureCorrelation();
 
         confirmCallback().confirm(correlation, true, null);
 
-        verify(outboxService).markSentById(42L);
-        verify(outboxService, never()).markFailedById(42L);
-        verify(outboxService, never()).save(any(NotifyMessage.class));
+        assertThat(meterRegistry.counter("notify.mq.acked").count()).isEqualTo(1.0d);
+        assertThat(meterRegistry.counter("notify.mq.failed").count()).isZero();
+        assertThat(meterRegistry.counter("notify.mq.dropped").count()).isZero();
     }
 
     @Test
-    void 确认nack_标失败() {
-        CorrelationData correlation = sendAndCaptureCorrelation(42L);
+    void 确认nack_安排重试_三次失败后丢弃() {
+        CorrelationData correlation = sendAndCaptureCorrelation();
+        retriesFail();
 
         confirmCallback().confirm(correlation, false, "broker error");
 
-        verify(outboxService).markFailedById(42L);
-        verify(outboxService, never()).markSentById(42L);
+        verify(rabbitTemplate, times(4))
+                .convertAndSend(anyString(), anyString(), any(Object.class), any(CorrelationData.class));
+        assertThat(retryExecutor.scheduledCount()).isEqualTo(3);
+        assertThat(retryExecutor.delaysMs()).containsExactly(200L, 200L, 200L);
+        assertThat(meterRegistry.counter("notify.mq.dropped").count()).isEqualTo(1.0d);
+        assertThat(meterRegistry.counter("notify.mq.acked").count()).isZero();
     }
 
     @Test
-    void 路由不到_标失败() throws Exception {
-        CorrelationData correlation = sendAndCaptureCorrelation(42L);
+    void 路由不到_安排重试_三次失败后丢弃() throws Exception {
+        CorrelationData correlation = sendAndCaptureCorrelation();
+        retriesFail();
         Message returned = MessageBuilder
-                .withBody(new ObjectMapper().writeValueAsBytes(message))
+                .withBody(new com.fasterxml.jackson.databind.ObjectMapper().writeValueAsBytes(message))
                 .setHeader("spring_returned_message_correlation", correlation.getId())
                 .build();
 
         returnsCallback().returnedMessage(
                 new ReturnedMessage(returned, 312, "NO_ROUTE", "roam.notify.exchange", "roam.notify.created"));
 
-        verify(outboxService).markFailedById(42L);
+        verify(rabbitTemplate, times(4))
+                .convertAndSend(anyString(), anyString(), any(Object.class), any(CorrelationData.class));
+        assertThat(retryExecutor.scheduledCount()).isEqualTo(3);
+        assertThat(meterRegistry.counter("notify.mq.dropped").count()).isEqualTo(1.0d);
     }
 
     @Test
-    void 等不到确认_超时标失败() {
+    void 等不到确认_安排重试_三次失败后丢弃() {
         properties.setConfirmTimeoutMs(-1L);
+        sendAndCaptureCorrelation();
+        retriesFail();
 
-        sender.send(message, 42L);
         sender.expireUnconfirmed();
 
-        verify(outboxService).markFailedById(42L);
+        verify(rabbitTemplate, times(4))
+                .convertAndSend(anyString(), anyString(), any(Object.class), any(CorrelationData.class));
+        assertThat(retryExecutor.scheduledCount()).isEqualTo(3);
+        assertThat(meterRegistry.counter("notify.mq.dropped").count()).isEqualTo(1.0d);
     }
 
-    @Test
-    void 事务内发布_提交后才做网络IO() {
-        TransactionSynchronizationManager.initSynchronization();
-        try {
-            sender.publish(message, 42L);
-
-            verify(rabbitTemplate, never()).convertAndSend(anyString(), anyString(),
-                    any(Object.class), any(CorrelationData.class));
-
-            TransactionSynchronizationManager.getSynchronizations()
-                    .forEach(TransactionSynchronization::afterCommit);
-
-            verify(rabbitTemplate).convertAndSend(eq(properties.getExchange()),
-                    eq(properties.getRoutingKey()), eq(message), any(CorrelationData.class));
-        } finally {
-            TransactionSynchronizationManager.clearSynchronization();
-        }
+    private void retriesFail() {
+        // 初发已经完成；从这一刻起的所有重发都抛异常，走完 3 次重试后丢弃
+        doThrow(new AmqpException("still down"))
+                .when(rabbitTemplate)
+                .convertAndSend(anyString(), anyString(), any(Object.class), any(CorrelationData.class));
     }
 
-    private CorrelationData sendAndCaptureCorrelation(long outboxId) {
-        sender.send(message, outboxId);
+    private CorrelationData sendAndCaptureCorrelation() {
+        sender.send(message);
         ArgumentCaptor<CorrelationData> captor = ArgumentCaptor.forClass(CorrelationData.class);
         verify(rabbitTemplate).convertAndSend(eq(properties.getExchange()), eq(properties.getRoutingKey()),
                 eq(message), captor.capture());

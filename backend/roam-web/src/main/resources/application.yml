@@ -22,7 +22,7 @@ spring:
     port: ${ROAM_RABBIT_PORT:25672}
     username: ${ROAM_RABBIT_USER:roam}
     password: ${ROAM_RABBIT_PASSWORD:roam_mq_2026}
-    # 发布确认 + mandatory：消息没到交换机/队列时要能落库重投
+    # 发布确认 + mandatory：消息没到交换机/队列时要能判定失败并本地重试
     publisher-confirm-type: correlated
     publisher-returns: true
     template:

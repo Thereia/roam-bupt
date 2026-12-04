@@ -2,7 +2,7 @@ package com.roambupt.service.notify.config;
 
 import org.springframework.boot.context.properties.ConfigurationProperties;
 
-/** 通知 MQ 配置：开关、交换机/队列名、重投节奏。 */
+/** 通知 MQ 配置：开关、交换机/队列名、确认超时。 */
 @ConfigurationProperties(prefix = "roam.notify.mq")
 public class NotifyMqProperties {
 
@@ -13,9 +13,7 @@ public class NotifyMqProperties {
     private String dlx = "roam.notify.dlx";
     private String deadQueue = "roam.notify.dead.queue";
     private String deadRoutingKey = "roam.notify.dead";
-    private long retryIntervalMs = 30_000L;
-    private long retryInitialDelayMs = 30_000L;
-    /** 发布后等 confirm 的超时，超过就当失败重投。 */
+    /** 发布后等 confirm 的超时，超过就当失败走本地重试。 */
     private long confirmTimeoutMs = 60_000L;
 
     public boolean isEnabled() {
@@ -72,22 +70,6 @@ public class NotifyMqProperties {
 
     public void setDeadRoutingKey(String deadRoutingKey) {
         this.deadRoutingKey = deadRoutingKey;
-    }
-
-    public long getRetryIntervalMs() {
-        return retryIntervalMs;
-    }
-
-    public void setRetryIntervalMs(long retryIntervalMs) {
-        this.retryIntervalMs = retryIntervalMs;
-    }
-
-    public long getRetryInitialDelayMs() {
-        return retryInitialDelayMs;
-    }
-
-    public void setRetryInitialDelayMs(long retryInitialDelayMs) {
-        this.retryInitialDelayMs = retryInitialDelayMs;
     }
 
     public long getConfirmTimeoutMs() {

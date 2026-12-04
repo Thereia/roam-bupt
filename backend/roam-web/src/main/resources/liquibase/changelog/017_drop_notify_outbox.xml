@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog
+        xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+        xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+        xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
+        http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-4.20.xsd">
+
+    <!--
+        通知不再用事务性 outbox：业务事务里什么都不写，提交后发 MQ，发送失败本地重试 3 次，
+        仍失败则丢弃并告警。012 / 013 已应用过（创建并改语义），这里只删表。
+    -->
+    <changeSet id="017-drop-notify-outbox" author="roam">
+        <comment>去掉事务性 outbox：通知改为提交后发送 + 本地重试，不再需要暂存表</comment>
+        <dropTable tableName="notify_outbox"/>
+    </changeSet>
+</databaseChangeLog>

@@ -50,7 +50,7 @@ public class RabbitNotifyDeadConsumer {
         try {
             NotifyMessage payload = objectMapper.readValue(message.getBody(), NotifyMessage.class);
             if (deaths < MAX_DEATHS) {
-                sender.send(payload, null);
+                sender.send(payload);
                 replayed.increment();
                 log.warn("notify.dlq.replayed type={} source={} deaths={}",
                         payload.type(), payload.sourceId(), deaths);

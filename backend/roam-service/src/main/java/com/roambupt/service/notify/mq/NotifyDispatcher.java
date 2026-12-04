@@ -5,8 +5,8 @@ import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.stereotype.Component;
 
 /**
- * 通知分发：有 MQ 发布器时事务内只写 outbox，提交后投递（通知由消费端写库）；
- * 没有发布器时直接同步写通知。
+ * 通知分发：有 MQ 发送器时只把消息交出去（业务事务里不写任何通知数据，提交后发送；
+ * 通知由消费端写库），没有发送器时直接同步写通知。
  *
  * <p>两种模式二选一，不在业务事务里写两次。</p>
  */
@@ -14,23 +14,22 @@ import org.springframework.stereotype.Component;
 public class NotifyDispatcher {
 
     private final NotificationService notificationService;
-    private final ObjectProvider<NotifyPublisher> publisher;
+    private final ObjectProvider<NotifyMqSender> sender;
 
     public NotifyDispatcher(NotificationService notificationService,
-                            ObjectProvider<NotifyPublisher> publisher) {
+                            ObjectProvider<NotifyMqSender> sender) {
         this.notificationService = notificationService;
-        this.publisher = publisher;
+        this.sender = sender;
     }
 
     public void dispatch(NotifyMessage message) {
-        NotifyPublisher mq = publisher.getIfAvailable();
+        if (message.recipientId() == message.actorId()) {
+            // 自己操作自己：不写库也不发消息（消费端 deliver 的同一判断只作兜底）
+            return;
+        }
+        NotifyMqSender mq = sender.getIfAvailable();
         if (mq != null) {
-            Long outboxId = notificationService.enqueue(message.recipientId(), message.actorId(), message.type(),
-                    message.sourceType(), message.sourceId(), message.postId(), message.content());
-            // 自己通知自己或序列化/落库失败时没有 outbox 行，不必再往 MQ 发
-            if (outboxId != null) {
-                mq.publish(message, outboxId);
-            }
+            mq.publish(message);
             return;
         }
         notificationService.deliver(message.recipientId(), message.actorId(), message.type(),

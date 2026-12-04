@@ -44,7 +44,7 @@ class RabbitNotifyDeadConsumerTest {
     void 死信未超上限_重投并ack() throws Exception {
         consumer.onDead(messageWithDeaths(1), channel, 21L);
 
-        verify(sender).send(any(NotifyMessage.class), eq(null));
+        verify(sender).send(any(NotifyMessage.class));
         verify(channel).basicAck(21L, false);
     }
 
@@ -52,7 +52,7 @@ class RabbitNotifyDeadConsumerTest {
     void 死信超过上限_丢弃并ack() throws Exception {
         consumer.onDead(messageWithDeaths(3), channel, 22L);
 
-        verify(sender, never()).send(any(NotifyMessage.class), any());
+        verify(sender, never()).send(any(NotifyMessage.class));
         verify(channel).basicAck(22L, false);
     }
 
